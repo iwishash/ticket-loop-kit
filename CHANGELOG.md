@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.36 — 2026-11-30
+
+고침 하나(#74)다. idle 신호가 오지 않는 워커(cmux lifecycle 빈 값 + 화면 읽힘)는 루프가 "작업 중"으로 보고 기다리므로, 끝나지 않는 백그라운드 작업을 기다리며 멈춘 워커를 티켓 제한 시간까지 그대로 두었다. idle strike·확인 창 체류(`PROMPT_STALL_SEC`)·수리 끝 판정(`REPAIR_SETTLE_SEC`) 어느 것도 이 경우에 닿지 않았다. 실측(rsrehab/rental-portal #976, 키트 0.9.31, cmux 0.65.2): 워커가 끝나지 않는 headless Chrome 스크립트를 백그라운드 Bash로 띄우고 `2 shells still running` 화면으로 턴을 끝냈다. 3시간 31분 동안 세션 jsonl·워크트리(미커밋 파일 5개)·화면 어느 것도 바뀌지 않았고, 루프는 `empty lifecycle — screen is readable, keep waiting`만 남긴 채 `ticket timed out (14400s)`로 멈췄다. 사람이 probe를 끄자 워커가 깨어나 PR까지 마쳤다(#988, 병합).
+
+- **정체한 워커에게 한 번 알리고, 그래도 그대로면 멈춘다 — 새 설정 `STALL_SEC`(기본 `1800`, #74).**
+  - PR 대기(`wait_for_pr`)와 수리 대기(`repair`)가 백엔드 idle 대기가 idle 신호 없이 상한으로 돌아온 바퀴마다, 화면 분류(`screen_check`) 바로 뒤에 진행 신호 셋을 본다(`stall_check`). 세션 기록(claude만 — 가장 최근 `*.jsonl`의 mtime, `subagents/` 포함, `session_active_recently`와 같은 폴더), 워크트리(HEAD, 변경 목록, 변경 파일의 **내용** — 같은 파일만 계속 고치는 워커도 진행이다. 무시 파일은 `progress_dirty`처럼 뺀다), 화면 꼬리(idle strike와 같은 `terminal_tail` 체크섬)다. 하나라도 바뀌면 진행이고 시계를 새로 잰다.
+  - 마지막 변화 뒤 `STALL_SEC`가 지나면 `#N: no progress for 30m (2 shells still running) — nudging worker`를 남기고(괄호는 화면 끝에서 `BACKGROUND_WAIT_REGEX`에 맞는 부분, 없으면 괄호째 뺀다) 워커에게 한 줄 프롬프트를 보낸다: 진행이 N분째 없다, 백그라운드 작업이 있으면 출력을 확인하고 멈췄으면 끄고 다른 방법으로 확인하라, 그것도 못 하면 확인하지 못한 것을 PR 본문에 적고 진행하라. 보내지 못하면(cmux `paste --submit`은 입력에 초안이 있으면 거부한다) 경고 한 줄(`the nudge was not accepted`) 뒤 다시 보내지 않고 알린 것으로 치고, 멈춤 사유에 `nudged at` 대신 `nudge not accepted at`을 적는다.
+  - 알림이 만든 변화(입력이 화면에 찍힘, 세션 기록의 사용자 메시지)는 진행이 아니다 — 알린 뒤 `STALL_SETTLE_SEC`(10초, 상수) 쉬고 세 신호를 새 기준으로 잡는다. 이슈는 `IDLE_RECHECK_SEC`(30초)를 예로 들었지만, 그만큼 기다리면 출력을 보고 곧 다시 기다리는 워커의 반응까지 기준에 묻혀 반응한 워커를 멈추게 된다.
+  - 그 뒤 하나라도 바뀌면 정체 구간이 끝난다(`#N: progress after the nudge — the stall clock starts over`). 다시 `STALL_SEC` 그대로면 다시 한 번 알린다(정체 구간마다 한 번). 기준에서 그대로 `STALL_SEC`가 지나면 티켓 제한 시간을 기다리지 않고 멈춘다.
+  - 멈춤은 확인 창 멈춤과 같은 길이다(`wait_stop worker_no_pr` → `screen_stop_check`). 종류는 `worker_no_pr`이고 수습은 진단만 한다. 사유: `#N: worker stalled (no session/worktree/screen change for 30m, nudged at 02:34:00, last progress 02:04:00; 2 shells still running)` — 수리 중이면 ` while repairing PR #M`이 붙고, 뒤에 `The loop sends one nudge and does not stop the worker's background jobs — check the issue-N worktree in …`와 루프 밖 PR 안내가 온다. 워커 화면 꼬리는 멈출 때 루프 로그에 찍힌다(`worker output tail ---` — PR 대기는 지금처럼 `run_ticket`이, 수리 대기는 `repair`가 찍는다. 확인 창으로 멈춘 수리 대기는 전처럼 찍지 않는다). 루프는 워커의 백그라운드 프로세스를 끄지 않는다.
+  - 판정하지 않는 때: 기동 유예(`STARTUP_GRACE_SEC`, 대기 함수가 시작한 때부터) 안, 화면이 사용량 한도·확인 창일 때(`USAGE_LIMIT_WAIT_SEC`·`PROMPT_STALL_SEC`가 맡는다 — 시계를 비운다). idle 경로(#69의 `BACKGROUND_WAIT_SEC` 뒤 strike)와 수습 세션 대기(`wait_for_verdict`)는 그대로다. 상태는 대기 함수가 시작할 때와 사용량 한도 대기에서 돌아올 때 비운다(`stall_reset`).
+  - 정체를 기다린 시간도 `TICKET_TIMEOUT_SEC`에 센다(마감을 밀지 않는다). 알림을 받을 때마다 반응하고(출력을 보고) 다시 끝나지 않는 작업을 기다리는 워커는 정체 구간마다 알림을 받을 뿐 멈추지 않고, 전처럼 티켓 제한 시간에 멈춘다 — 일찍 멈추는 것은 알림에도 반응하지 않는 워커다.
+  - `STALL_SEC`는 `loop.env`·환경변수로 바꾼다(`STALL_SEC="${STALL_SEC:-3600}"`). `0`이면 끄고 동작·로그가 전과 같다. 0 이상 정수가 아니면(`abc`·`-1`·`30m`·`01`) 시작 전에 `STALL_SEC must be 0 or a positive integer (got '…')`로 종료 코드 2.
+  - `session_active_recently`의 세션 기록 찾기를 `session_log_newest`로 떼어 함께 쓴다(동작은 같다).
+- 스모크: 가짜 시계·가짜 백엔드(lifecycle 빈 값)와 진짜 세션 기록 파일·진짜 git 워크트리로 PR 대기·수리 대기를 돌린다. 불변 → 알림 한 번(로그 줄·프롬프트 내용) → `worker_no_pr`와 사유, 알린 뒤 화면·변경 내용·세션 기록·커밋 중 하나가 바뀌면 두 번째 구간의 알림, 알림 20초 뒤의 반응, 거부된 알림, 수리 대기에서 멈출 때 화면 꼬리, 알림이 찍은 화면·세션 기록만으로는 풀리지 않음, 같은 파일만 고치는 워커, 무시 파일만 바뀜, codex(세션 기록을 보지 않음, 괄호 없는 로그), 한도·확인 창 화면에는 알리지 않음, `STALL_SEC=0`, `screen_stop_check`의 수습·PR 번호, 배선(수습 대기는 보지 않음), 설정 기본값·환경변수·`loop.env`·종료 코드 2를 본다.
+- 문서: `--help` 설정 목록, `docs/loop*.md`(백그라운드 검증을 30분 넘게 정상으로 기다리는 저장소 안내 포함), `docs/stops*.md`의 `worker_no_pr` 절, 가이드 6장 변수 표·7장 2단계·R2·부록 D·E, PDF, `npx … init`이 쓰는 새 `loop.env`의 예시 줄.
+- 이미 설치된 저장소: 키트를 올리면 기본으로 켜진다. 워커가 백그라운드 검증을 30분 넘게 정상으로 기다리는 저장소(예: rental-portal의 related 통합 테스트)도 알림을 받은 워커가 출력을 보고 다시 기다리면 반응한 것이라 멈추지 않는다 — 알림이 잦으면 `.ticket-loop/loop.env`에 `STALL_SEC="${STALL_SEC:-3600}"` 꼴로 늘린다.
+
 ## 0.9.35 — 2026-11-29
 
 개선 하나(#73)다. 루프는 직렬이라 워커의 PR head는 병합 직전 기본 브랜치 위에 있고, 병합 뒤 검증이 돌 트리는 대개 PR CI가 방금 통과한 트리 그대로다. `POST_MERGE_CMD`가 PR CI와 같은 검사인 저장소에서는 같은 트리를 한 번 더 돌릴 뿐이었다. 실측(iwishash/pdmate 스펙 #279, 키트 0.9.31, `POST_MERGE_EVERY=1`): 10건 모두 병합 커밋의 트리가 PR head 트리와 같았고, 검증은 main push CI와 같은 Mac의 self-hosted 러너에서 겹쳐 172~336초씩, 스펙 하나에 약 41분이 들었다. #283에서는 이 겹침으로 vitest `hookTimeout`을 넘겨 루프가 멈추고 수습 세션이 떴다.
