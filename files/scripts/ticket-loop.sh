@@ -32,6 +32,7 @@ set -euo pipefail
 #   ticket-loop.sh --max 1             # 최대 1건
 #   ticket-loop.sh --no-merge 12       # CI 통과까지만, 병합은 사람이
 #   ticket-loop.sh --skip-post-merge   # POST_MERGE_CMD를 이번 실행에서 끈다
+#   ticket-loop.sh --allow-port-in-use # 시작할 때 LOOP_PORTS·POST_MERGE_PORT가 차 있어도 이번 실행만 거부하지 않고 진행한다
 #   ticket-loop.sh --model opus        # 워커 모델을 이번 실행에만 정한다(AGENT_MODEL과 같다, cmux·tmux만)
 #
 # 전제: 백엔드 준비(Orca: 앱 실행·CLI 등록 / cmux: cmux 터미널 안에서 실행하거나 소켓 모드를 열어 둠 / tmux: tmux 설치), `gh auth status` 로그인,
@@ -110,7 +111,12 @@ set -euo pipefail
 #   POST_MERGE_KEEP     검증 워크트리를 정리할 때 남길 경로 패턴(공백 구분, .gitignore 꼴 — 검증 워크트리 루트 기준, 슬래시 없으면 어느 깊이든,
 #                       /로 시작하면 루트만), 예 "node_modules" (기본 없음 = CI처럼 깨끗한 체크아웃). 의존성 디렉터리를 남겨 다시 설치하는
 #                       시간을 아낄 때만 쓴다. 검증마다 커지는 빌드 캐시(.next 등)는 넣지 않는다 — 넣으면 다시 쌓인다(#47)
-#   POST_MERGE_PORT     POST_MERGE_CMD가 쓰는 포트. 지정하면 비기를 기다린다(기본 없음)
+#   POST_MERGE_PORT     POST_MERGE_CMD가 쓰는 포트. 지정하면 병합 뒤 검증 전에 비기를 기다리고, 검증이 켜진 실행은 시작할 때 차 있으면
+#                       거부한다(아래 LOOP_PORTS와 같다. 기본 없음)
+#   LOOP_PORTS          루프가 도는 동안 비어 있어야 하는 포트(공백 구분, 1–65535) — 워커의 PR 전 검증(통합 테스트·화면 확인)이 쓰는 고정 포트.
+#                       시작할 때(첫 워커 전) 하나라도 차 있으면 포트와 점유 프로세스를 적고 종료 코드 2로 거부한다 — 멈춤 기록·알림 없음.
+#                       --skip-post-merge여도 본다. POST_MERGE_PORT와 같은 포트는 한 번만 본다. 처리할 티켓이 없거나 --dry-run이면 거부하지
+#                       않는다(--dry-run은 note 한 줄). 알고도 진행하려면 이번 실행에만 --allow-port-in-use (기본 없음)
 #   POST_MERGE_WORKTREE POST_MERGE_CMD를 돌릴 워크트리 (기본 ~/.cache/ticket-loop/<owner-repo>/post-merge, 저장소 밖). 처음 한 번 만들고 다시 쓰되,
 #                       검증마다 시작할 때 기본 브랜치 끝으로 되돌린다 — 추적 파일의 수정은 버리고, 추적 안 된 파일과 무시된 파일은
 #                       POST_MERGE_KEEP에 맞는 것 말고 지운다. 재실행·이분 탐색 사이와 검증이 끝날 때는 정리하지 않는다(실패한 검증의
@@ -256,6 +262,7 @@ POST_MERGE_EVERY="${POST_MERGE_EVERY:-4}"
 POST_MERGE_COPY="${POST_MERGE_COPY:-}"
 POST_MERGE_KEEP="${POST_MERGE_KEEP:-}"
 POST_MERGE_PORT="${POST_MERGE_PORT:-}"
+LOOP_PORTS="${LOOP_PORTS:-}"
 POST_MERGE_WORKTREE="${POST_MERGE_WORKTREE:-}"
 LOG_FILE="${LOG_FILE:-.ticket-loop/loop-$(date +%m%d).log}"
 RECORDS_FILE="${RECORDS_FILE:-.ticket-loop/tickets.jsonl}"
@@ -365,6 +372,7 @@ REPAIR_SETTLE_SEC=300     # 수리 중 idle이 끝내 안 잡힐 때: 새 커밋
 DRY_RUN=0
 NO_MERGE=0
 POST_MERGE=1
+ALLOW_PORT_IN_USE=0
 MAX=0
 TICKETS=()
 ORIG_ARGS=("$@")   # 멈춤 기록의 "다시 실행할 명령"
@@ -375,6 +383,7 @@ while [[ $# -gt 0 ]]; do
     --dry-run) DRY_RUN=1 ;;
     --no-merge) NO_MERGE=1 ;;
     --skip-post-merge) POST_MERGE=0 ;;
+    --allow-port-in-use) ALLOW_PORT_IN_USE=1 ;;
     --max) MAX="$2"; shift ;;
     --parent) PARENT="${2#\#}"; shift ;;
     --label) SCOPE_LABEL="$2"; shift ;;
@@ -403,6 +412,9 @@ fi
 [[ "$BACKGROUND_WAIT_SEC" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "BACKGROUND_WAIT_SEC must be 0 or a positive integer (got '${BACKGROUND_WAIT_SEC}')" >&2; exit 2; }
 [[ "$USAGE_LIMIT_WAIT_SEC" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "USAGE_LIMIT_WAIT_SEC must be 0 or a positive integer (got '${USAGE_LIMIT_WAIT_SEC}')" >&2; exit 2; }
 [[ "$POST_MERGE_EVERY" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "POST_MERGE_EVERY must be 0 or a positive integer (got '${POST_MERGE_EVERY}')" >&2; exit 2; }
+for p in $LOOP_PORTS; do
+  [[ "$p" =~ ^[1-9][0-9]*$ && ${#p} -le 5 && $p -le 65535 ]] || { echo "LOOP_PORTS must be port numbers 1-65535 separated by spaces (got '${LOOP_PORTS}')" >&2; exit 2; }
+done
 # 병합 뒤 검증은 시작할 때마다 검증 워크트리를 기본 브랜치 끝으로 되돌리고 추적 안 된·무시된 파일을 지운다(pm_clean). 그 자리가 메인 체크아웃
 # (또는 루프를 띄운 체크아웃)이면 사람의 작업 파일이 지워지므로 시작하지 않는다 — 실제 경로로 비교한다(상대 경로·심볼릭 링크로 줘도)
 if [[ $POST_MERGE -eq 1 && -n "$POST_MERGE_WORKTREE" ]]; then
@@ -3537,13 +3549,37 @@ fi
 if [[ -f "$LOOP_ENV" ]] && grep -q 'hooks\.slack\.com' "$LOOP_ENV"; then
   log warn "note: a Slack webhook URL is in .ticket-loop/loop.env, which is committed — move SLACK_WEBHOOK_URL to ${USER_LOOP_ENV} (anyone with the URL can post to the channel)"
 fi
-if [[ $POST_MERGE -eq 1 && -n "$POST_MERGE_PORT" ]] && port_in_use "$POST_MERGE_PORT"; then
-  log warn "note: port ${POST_MERGE_PORT} in use ($(port_holder "$POST_MERGE_PORT" || true)) — keep it free while the loop runs. Otherwise each merge waits up to $((PORT_WAIT_SEC / 60))m for it (or use --skip-post-merge)"
-fi
 # 티켓이 더 없어도 --parent면 스펙 닫기·리포트는 다시 한다(사람이 마지막 티켓을 닫은 스펙, 끝난 스펙의 리포트를 다시 뽑는 길)
 [[ -n "$targets" ]] || { log "No tickets to process."; [[ $DRY_RUN -eq 1 ]] || { close_spec_if_done "$PARENT"; pm_spec_closed "$PARENT"; pm_flush_end; write_spec_report; suggest_retro; }; exit 0; }
 log "targets ($([[ $TICKETS_GIVEN -eq 1 ]] && echo "in the given order — blockers and open PRs are checked before each starts" || echo "all blocking issues currently closed")):"
 printf '%s\n' "$targets" | dim_lines "  #"
+# 루프가 도는 동안 비어 있어야 하는 포트(#72) — LOOP_PORTS(워커의 PR 전 검증)는 늘, POST_MERGE_PORT는 병합 뒤 검증이 켜졌을 때만. 같은 포트는
+# 한 번. 차 있으면 워커가 PR 전 검증을 못 돌리고 기다리다 worker_no_pr로 멈춘다(rental-portal #940: 사람이 띄운 dev 서버로 73분).
+# 대상이 있을 때만 본다(대상 없는 실행은 거부하지 않는다). 실제 실행은 첫 워커 전에 거부한다 — 사람이 아직 터미널 앞에 있는 때라 멈춤이 아니다:
+# 멈춤 기록·무인 수습·알림 없이 종료 코드 2(시작 전 설정 거부와 같다), 줄에 ERROR를 붙이지 않는다. 잠금은 잡았으므로 on_exit가 풀되
+# "unexpected exit"로 보고하지 않게 STOP_REPORTED를 세운다. --dry-run은 note만, --allow-port-in-use는 note 뒤 진행한다
+check_ports=""
+for p in $LOOP_PORTS $([[ $POST_MERGE -eq 0 ]] || echo "$POST_MERGE_PORT"); do
+  [[ " ${check_ports} " == *" ${p} "* ]] || check_ports+="${check_ports:+ }${p}"
+done
+busy_count=0
+for p in $check_ports; do
+  port_in_use "$p" || continue
+  busy_count=$((busy_count + 1)); holder="$(port_holder "$p" || true)"
+  pm_waits=""; pm_upto=""
+  [[ $POST_MERGE -eq 0 || "$p" != "$POST_MERGE_PORT" ]] || { pm_waits=" and the post-merge check"; pm_upto=" and the post-merge check (up to $((PORT_WAIT_SEC / 60))m)"; }
+  if [[ $ALLOW_PORT_IN_USE -eq 1 ]]; then
+    log warn "note: port ${p} in use (${holder:-?}) — going ahead (--allow-port-in-use). The worker's checks before its PR${pm_upto} may wait for it"
+  elif [[ $DRY_RUN -eq 1 ]]; then
+    log warn "note: port ${p} in use (${holder:-?}) — keep it free while the loop runs. A real run refuses to start (pass --allow-port-in-use to go ahead anyway)"
+  else
+    log err "port ${p} in use (${holder:-?}) — it must be free while the loop runs (the worker's checks before its PR${pm_waits} wait for it)"
+  fi
+done
+if [[ $busy_count -gt 0 && $ALLOW_PORT_IN_USE -eq 0 && $DRY_RUN -eq 0 ]]; then
+  log err "refusing to start: stop $([[ $busy_count -eq 1 ]] && echo "that process" || echo "those processes") and run the loop again, or pass --allow-port-in-use to go ahead anyway"
+  STOP_REPORTED=1; exit 2
+fi
 [[ $DRY_RUN -eq 0 ]] || exit 0
 target_count="$(grep -c . <<<"$targets")"
 slack_post "Ticket loop started" "${target_count} ticket$([[ $target_count -eq 1 ]] || echo s) · backend ${BACKEND_NAME} · agent ${AGENT}$([[ $MAX -eq 0 ]] || echo " · max ${MAX}") · kit ${KIT_VERSION}

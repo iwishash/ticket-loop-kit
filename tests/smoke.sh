@@ -1663,6 +1663,94 @@ done
 out="$(cd "$T" && HOME="$DS/home" PATH="$DS/bin:$PATH" BACKEND=tmux AGENT=codex POST_MERGE_CMD=c bash scripts/ticket-loop.sh --dry-run --skip-post-merge 2>&1)" || fail "--skip-post-merge --dry-run 실패: $out"
 sed 's/^\[[^]]*\] //' <<<"$out" | grep -qxF 'post-merge check: off' || fail "검증을 끈 실행의 시작 줄: $out"
 echo "ok  시작 줄의 검증 주기 — --dry-run(${shells[*]})"
+# #72: 시작할 때 비어 있어야 하는 포트(LOOP_PORTS, 검증이 켜졌으면 POST_MERGE_PORT)가 차 있으면 첫 워커 전에 종료 코드 2로 거부한다 — 스크립트째로
+# 돌린다(가짜 gh·tmux·lsof·osascript·curl, 진짜 git). 거부는 멈춤 기록·알림·Slack 을 남기지 않고, --dry-run·--allow-port-in-use 는 note 한 줄로 진행한다.
+# 대상이 없으면 거부하지 않는다. LOOP_PORTS 값이 포트가 아니면 시작 전에 거부한다. /bin/bash 가 3.x 면 그 bash 로도 돌린다
+PI="$(cd "$T" && pwd -P)/port-in-use"; mkdir -p "$PI/bin" "$PI/home"
+cat > "$PI/bin/gh" <<'GH'
+#!/bin/bash
+case "$1 $2" in
+  "repo view") case "$*" in *nameWithOwner*) echo o/r ;; *defaultBranchRef*) echo main ;; *) echo https://example.test/o/r ;; esac ;;
+  "issue list") if [[ -n "${FAKE_TICKET:-}" ]]; then echo '[{"number": 12, "title": "T12", "labels": [], "assignees": []}]'; else echo '[]'; fi ;;
+  "api repos/o/r/issues/12"|"api repos/o/r/issues/12/dependencies/blocked_by") echo 0 ;;
+  "pr list") echo '[]' ;;
+  *) echo "unexpected gh $*" >&2; exit 1 ;;
+esac
+GH
+# 가짜 lsof -nP -iTCP:<포트> -sTCP:LISTEN: FAKE_LISTEN("포트:명령:pid" 공백 구분)에 있는 포트만 LISTEN 중이다
+cat > "$PI/bin/lsof" <<'SH'
+#!/bin/bash
+port=""; for a in "$@"; do case "$a" in -iTCP:*) port="${a#-iTCP:}" ;; esac; done
+for l in ${FAKE_LISTEN:-}; do
+  [[ "${l%%:*}" == "$port" ]] || continue
+  IFS=: read -r _ cmd pid <<<"$l"
+  echo "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME"; echo "$cmd $pid t 20u IPv6 0x1 0t0 TCP *:$port (LISTEN)"; exit 0
+done
+exit 1
+SH
+printf '#!/bin/bash\nexit 0\n' > "$PI/bin/tmux"
+printf '#!/bin/bash\necho osascript >> "$PI/calls"\n' > "$PI/bin/osascript"
+printf '#!/bin/bash\necho curl >> "$PI/calls"\n' > "$PI/bin/curl"
+chmod +x "$PI/bin/"*
+rm -rf "$PI/repo"; git -C "$PI" init -q -b main repo; git -C "$PI/repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+mkdir -p "$PI/repo/scripts" "$PI/repo/.ticket-loop"; cp "$KIT/files/scripts/ticket-loop.sh" "$PI/repo/scripts/"
+pi_run() {   # $1 셸, 나머지: 환경(VAR=값)… -- 루프 인자 → out(stderr 포함)·PI_RC(종료 코드)
+  local shell="$1" envs=(); shift
+  while [[ $# -gt 0 && "$1" != -- ]]; do envs+=("$1"); shift; done; shift
+  rm -rf "$PI/repo/.ticket-loop/stops" "$PI/calls" "$PI/home/.cache"; mkdir -p "$PI/repo/.ticket-loop/stops"
+  PI_RC=0
+  out="$(cd "$PI/repo" && env HOME="$PI/home" XDG_CONFIG_HOME="$PI/home/.config" PATH="$PI/bin:$PATH" PI="$PI" BACKEND=tmux AGENT=codex LOG_FILE=/dev/null \
+    POST_MERGE_CMD=c POST_MERGE_RETRY_CMD= POST_MERGE_PORT=3000 LOOP_PORTS= SLACK_WEBHOOK_URL=https://hooks.example.test/x LOOP_TRIAGE=0 REPORT_OPEN=0 \
+    ${envs[@]+"${envs[@]}"} "$shell" scripts/ticket-loop.sh "$@" 2>&1)" || PI_RC=$?
+}
+pi_stops() { ls "$PI/repo/.ticket-loop/stops/" 2>/dev/null | wc -l | tr -d ' '; }
+pi_calls() { cat "$PI/calls" 2>/dev/null | paste -sd , - || true; }
+for shell in "${shells[@]}"; do
+  # 검증 포트가 차 있고 처리할 티켓이 있음 → 거부(2), 포트·점유 프로세스·우회 플래그, 멈춤 기록·알림 없음, 워커 없음
+  pi_run "$shell" FAKE_TICKET=1 FAKE_LISTEN=3000:node:75861 --
+  [[ $PI_RC -eq 2 ]] && grep -qF 'port 3000 in use (node pid 75861)' <<<"$out" && grep -qF -- '--allow-port-in-use' <<<"$out" \
+    && ! grep -q '=== #12' <<<"$out" && ! grep -q 'unexpected exit\|ERROR' <<<"$out" && [[ "$(pi_stops)" == 0 && -z "$(pi_calls)" ]] \
+    || fail "#72 차 있는 검증 포트에 거부하지 않음($shell, rc=$PI_RC, stops $(pi_stops), calls $(pi_calls)): $out"
+  [[ ! -d "$PI/repo/.git/ticket-loop.lock" ]] || fail "#72 거부한 실행이 잠금을 남김($shell)"
+  # --dry-run 은 거부하지 않고(0) 실제 실행은 거부한다고 알린다
+  pi_run "$shell" FAKE_TICKET=1 FAKE_LISTEN=3000:node:75861 -- --dry-run
+  [[ $PI_RC -eq 0 ]] && grep -qF 'note: port 3000 in use (node pid 75861)' <<<"$out" && grep -qF 'A real run refuses to start' <<<"$out" && grep -qF -- '--allow-port-in-use' <<<"$out" \
+    || fail "#72 --dry-run($shell, rc=$PI_RC): $out"
+  # --dry-run --allow-port-in-use 는 거부한다고 말하지 않는다. 대상 없는 --dry-run 은 포트를 보지 않는다
+  pi_run "$shell" FAKE_TICKET=1 FAKE_LISTEN=3000:node:75861 -- --dry-run --allow-port-in-use
+  [[ $PI_RC -eq 0 ]] && grep -qF 'going ahead (--allow-port-in-use)' <<<"$out" && ! grep -q 'refuses' <<<"$out" || fail "#72 --dry-run --allow-port-in-use($shell, rc=$PI_RC): $out"
+  pi_run "$shell" FAKE_LISTEN=3000:node:75861 -- --dry-run
+  [[ $PI_RC -eq 0 ]] && grep -q 'No tickets to process\.' <<<"$out" && ! grep -q 'in use' <<<"$out" || fail "#72 대상 없는 --dry-run 이 포트 줄을 찍음($shell, rc=$PI_RC): $out"
+  # --allow-port-in-use 는 note 한 줄 뒤 진행한다(시작 알림, 첫 티켓) — 이 가짜 저장소엔 origin 이 없어 그 뒤에 멈춘다
+  pi_run "$shell" FAKE_TICKET=1 FAKE_LISTEN=3000:node:75861 -- --allow-port-in-use
+  [[ $PI_RC -ne 2 ]] && [[ "$(grep -c 'port 3000 in use' <<<"$out")" -eq 1 ]] && grep -qF "note: port 3000 in use (node pid 75861) — going ahead (--allow-port-in-use). The worker's checks before its PR and the post-merge check (up to 10m) may wait for it" <<<"$out" \
+    && grep -q '=== #12 T12 ===' <<<"$out" && [[ "$(pi_calls)" == curl* ]] && ! grep -q 'refusing to start' <<<"$out" \
+    || fail "#72 --allow-port-in-use 가 진행하지 않음($shell, rc=$PI_RC, calls $(pi_calls)): $out"
+  # 대상이 없으면 거부하지 않는다
+  pi_run "$shell" FAKE_LISTEN=3000:node:75861 --
+  [[ $PI_RC -eq 0 ]] && grep -q 'No tickets to process\.' <<<"$out" && ! grep -q 'refusing to start' <<<"$out" || fail "#72 대상 없는 실행이 거부됨($shell, rc=$PI_RC): $out"
+  # LOOP_PORTS 는 --skip-post-merge 여도 본다. 비어 있으면 --skip-post-merge 는 POST_MERGE_PORT 를 보지 않는다(지금과 같다)
+  pi_run "$shell" FAKE_TICKET=1 FAKE_LISTEN=4000:python:4242 LOOP_PORTS=4000 -- --skip-post-merge
+  [[ $PI_RC -eq 2 ]] && grep -qF 'port 4000 in use (python pid 4242)' <<<"$out" || fail "#72 LOOP_PORTS 를 --skip-post-merge 에서 보지 않음($shell, rc=$PI_RC): $out"
+  pi_run "$shell" FAKE_TICKET=1 FAKE_LISTEN=3000:node:75861 -- --skip-post-merge
+  [[ $PI_RC -ne 2 ]] && ! grep -q 'port 3000 in use' <<<"$out" && grep -q '=== #12 T12 ===' <<<"$out" || fail "#72 LOOP_PORTS 없이 --skip-post-merge 가 POST_MERGE_PORT 로 거부함($shell, rc=$PI_RC): $out"
+  # 같은 포트는 한 번만(LOOP_PORTS 와 POST_MERGE_PORT 사이, LOOP_PORTS 안), 둘 다 차 있으면 둘 다
+  pi_run "$shell" FAKE_TICKET=1 FAKE_LISTEN=3000:node:75861 LOOP_PORTS=3000 --
+  [[ $PI_RC -eq 2 && "$(grep -c 'port 3000 in use' <<<"$out")" -eq 1 ]] && grep -qF 'PR and the post-merge check wait for it' <<<"$out" || fail "#72 LOOP_PORTS·POST_MERGE_PORT 의 같은 포트가 두 번 나옴($shell, rc=$PI_RC): $out"
+  pi_run "$shell" FAKE_TICKET=1 FAKE_LISTEN=4000:python:4242 'LOOP_PORTS=4000 4000' --
+  [[ $PI_RC -eq 2 && "$(grep -c 'port 4000 in use' <<<"$out")" -eq 1 ]] && grep -qF 'refusing to start: stop that process' <<<"$out" || fail "#72 LOOP_PORTS 안의 같은 포트가 두 번 나옴($shell, rc=$PI_RC): $out"
+  pi_run "$shell" FAKE_TICKET=1 'FAKE_LISTEN=3000:node:75861 4000:python:4242' LOOP_PORTS=4000 --
+  [[ $PI_RC -eq 2 ]] && grep -qF 'port 4000 in use (python pid 4242)' <<<"$out" && grep -qF 'port 3000 in use (node pid 75861)' <<<"$out" && grep -qF 'stop those processes' <<<"$out" || fail "#72 차 있는 두 포트가 다 나오지 않음($shell, rc=$PI_RC): $out"
+  # 포트가 모두 비어 있으면 포트 줄이 없다
+  pi_run "$shell" FAKE_TICKET=1 LOOP_PORTS=4000 --
+  [[ $PI_RC -ne 2 ]] && ! grep -q 'in use' <<<"$out" && grep -q '=== #12 T12 ===' <<<"$out" || fail "#72 빈 포트에 포트 줄이 나옴($shell, rc=$PI_RC): $out"
+  # LOOP_PORTS 값 검사 — 시작 전에 2
+  for bad in abc 70000 0 '3000 x'; do
+    pi_run "$shell" FAKE_TICKET=1 "LOOP_PORTS=$bad" --
+    [[ $PI_RC -eq 2 ]] && grep -qF "LOOP_PORTS must be" <<<"$out" && ! grep -q 'ticket-loop-kit' <<<"$out" || fail "#72 LOOP_PORTS='$bad' 를 거부하지 않음($shell, rc=$PI_RC): $out"
+  done
+done
+echo "ok  시작 때 포트 점유 → 거부·--dry-run·--allow-port-in-use·LOOP_PORTS(#72, ${shells[*]})"
 # #67 을 스크립트째로: 멈춤 기록의 티켓이 루프 밖에서 병합된 저장소에서 대상 0건으로 돌린다(가짜 gh·tmux, 진짜 git). --dry-run 은 찍기만 하고,
 # 실제 실행은 워크트리·브랜치를 지우고 그 병합의 검증 로그(post-merge-153-end.log)를 남기고 기록에 해결을 표시한다. bash 3.2 로도 돌린다
 OM="$(cd "$T" && pwd -P)/outside-merge"; mkdir -p "$OM/bin" "$OM/home"

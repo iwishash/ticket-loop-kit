@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.34 — 2026-11-29
+
+개선 하나(#72)다. 시작할 때 `POST_MERGE_PORT`가 점유돼 있어도 루프는 로그에 note 한 줄만 남기고 워커를 띄웠다. 워커는 그 포트가 필요한 PR 전 검증을 돌리지 못하고 기다리다 `worker_no_pr`로 멈췄다. 실측(rsrehab/rental-portal #940, 키트 0.9.31, cmux): 사람이 띄운 `pnpm dev`가 포트 3000을 쥔 채 루프가 시작됐고, 73분 24초 뒤 멈췄다. dev 서버를 끄자 3분 56초 만에 PR이 열렸다.
+
+- **시작할 때 비어 있어야 하는 포트가 차 있으면 시작을 거부한다(#72).**
+  - 보는 포트: 새 설정 `LOOP_PORTS`(공백 구분, 기본 비움 — 워커의 PR 전 검증이 쓰는 고정 포트)는 늘 본다. `--skip-post-merge`여도 본다. 병합 뒤 검증이 켜져 있으면 `POST_MERGE_PORT`도 본다. 둘에 같은 포트가 있으면 한 번만 본다. `LOOP_PORTS`가 비어 있으면 전과 같이 `--skip-post-merge`는 아무 포트도 보지 않는다.
+  - 대상 목록을 찍은 뒤, 첫 워커 전에 거부한다. 차 있는 포트마다 `port 3000 in use (node pid 75861) — it must be free while the loop runs (the worker's checks before its PR and the post-merge check wait for it)`를 남긴다. 끝에 `refusing to start: stop that process and run the loop again, or pass --allow-port-in-use to go ahead anyway`를 남기고 종료 코드 2로 끝난다. 멈춤 기록·무인 수습·데스크톱·Slack 알림("Ticket loop started" 포함)은 없다. 잠금은 푼다.
+  - 처리할 티켓이 없는 실행(리포트만 다시 뽑는 `--parent` 실행 포함)은 거부하지 않는다. 포트를 보지도 않으므로 전에 남던 note 줄도 남지 않는다(`--dry-run`도 같다).
+  - `--dry-run`은 거부하지 않는다. 대상이 있으면 차 있는 포트마다 `note: port … in use (…) — keep it free while the loop runs. A real run refuses to start (pass --allow-port-in-use to go ahead anyway)`를 남긴다.
+  - 새 플래그 `--allow-port-in-use`는 이번 실행에서만 거부를 끈다. 차 있는 포트마다 `note: port … in use (…) — going ahead (--allow-port-in-use). The worker's checks before its PR and the post-merge check (up to 10m) may wait for it`를 남기고 전처럼 진행한다. 멈춤 기록의 "다시 실행할 명령"에도 그대로 실린다. `loop.env`·환경변수로 같은 효과를 내는 설정은 두지 않았다. 한 번 켜 두면 조용히 진행하던 때로 돌아가기 때문이다.
+  - `LOOP_PORTS` 값이 1–65535 정수가 아니면 시작하지 않는다(종료 코드 2, 다른 설정 검사와 같다).
+  - 점검 방식(`lsof -sTCP:LISTEN`의 `port_in_use`·`port_holder`)과 병합 뒤 검증의 포트 대기(`PORT_WAIT_SEC`, 시작 뒤에 차는 포트)는 그대로다. 루프가 도는 도중에는 포트를 다시 보지 않는다.
+- 스모크: `ticket-loop.sh`를 스크립트째로(가짜 gh·tmux·lsof·osascript·curl, 진짜 git) 돌린다. 거부(종료 코드 2·포트·점유 프로세스·플래그 안내, 멈춤 기록·알림·잠금 없음), `--dry-run`(대상 있음·없음, `--allow-port-in-use`와 함께), `--allow-port-in-use`(진행·시작 알림), 대상 없음, `--skip-post-merge`와 `LOOP_PORTS`, 같은 포트 한 번, 두 포트, 빈 포트, 잘못된 `LOOP_PORTS` 값을 본다. `/bin/bash`가 3.x면 그 bash로도 돌린다.
+- 문서: `--help`(사용법·설정 목록), `docs/loop*.md`, 가이드 6장 옵션·변수 표·7장 퇴근 전·11장·부록 D·E, PDF, `setup-ticket-loop` 스킬(결정 표의 `LOOP_PORTS` 행, `loop.env` 변수 목록, 운영 문서 안내, dry-run 확인 문구).
+- 이미 설치된 저장소: 키트를 올리면 `POST_MERGE_PORT`가 차 있을 때(병합 뒤 검증이 켜진 실행) 루프가 시작을 거부한다. 루프를 띄우기 전에 그 포트의 개발 서버를 끈다. 워커의 PR 전 검증이 다른 고정 포트를 쓰면 `.ticket-loop/loop.env`에 `LOOP_PORTS="${LOOP_PORTS:-4000}"` 꼴로 적는다. 저장소의 운영 문서(`docs/agents/ticket-loop.md`)가 "시작 전에 `lsof`로 확인"만 말하면 "시작할 때 차 있으면 루프가 거부한다"로 고친다.
+
 ## 0.9.33 — 2026-11-29
 
 개선 하나(#12)다. 워커가 사용량 한도에 걸리면 루프가 바로 `usage_limit`로 멈췄다. Claude Code는 재설정 시각에 워커를 스스로 이어 가므로, 워커는 루프 밖에서 PR을 열었고 CI 확인·병합·병합 뒤 검증·워크트리 정리는 사람이 손으로 했다(#52 실측 — 2026-11, 키트 0.9.23, cmux, Opus 5.5, 주간 한도).
