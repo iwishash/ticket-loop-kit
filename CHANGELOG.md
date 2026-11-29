@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.35 — 2026-11-29
+
+개선 하나(#73)다. 루프는 직렬이라 워커의 PR head는 병합 직전 기본 브랜치 위에 있고, 병합 뒤 검증이 돌 트리는 대개 PR CI가 방금 통과한 트리 그대로다. `POST_MERGE_CMD`가 PR CI와 같은 검사인 저장소에서는 같은 트리를 한 번 더 돌릴 뿐이었다. 실측(iwishash/pdmate 스펙 #279, 키트 0.9.31, `POST_MERGE_EVERY=1`): 10건 모두 병합 커밋의 트리가 PR head 트리와 같았고, 검증은 main push CI와 같은 Mac의 self-hosted 러너에서 겹쳐 172~336초씩, 스펙 하나에 약 41분이 들었다. #283에서는 이 겹침으로 vitest `hookTimeout`을 넘겨 루프가 멈추고 수습 세션이 떴다.
+
+- **같은 트리면 병합 뒤 검증을 건너뛴다 — 새 설정 `POST_MERGE_SKIP_SAME_TREE`(기본 `0`, opt-in, #73).**
+  - `1`이면 루프가 PR의 CI 통과를 확인한 그 순간의 head를 창의 병합 항목에 남긴다(`ci_passed_at_head`). 체크를 보기 전과 통과한 뒤에 head를 읽어 같을 때만 남기고, 다르면 경고 한 줄 뒤 남기지 않는다. 병합 뒤에 `headRefOid`를 다시 묻지 않는다 — 병합은 `--match-head-commit` 없이 하므로 CI 통과와 병합 사이의 push가 CI를 거치지 않고 병합될 수 있다. 상태 파일(`.git/ticket-loop-post-merge.json`)의 `pending[]` 항목에 `ci_head`로 들어간다(없으면 그 필드를 쓰지 않는다 — 읽을 때 없음과 같다).
+  - 검증할 차례에 검증 워크트리를 기본 브랜치 끝으로 옮긴 뒤(검증 명령·포트 대기·워크트리 정리 전) 본다. 창의 **마지막** 병합에 CI 확인 head가 있고, 끝의 트리가 그 head의 트리와 같고(`git rev-parse <커밋>^{tree}` — 병합 방식과 상관없다), 창에 스펙 완료가 없으면 검증을 돌리지 않고 통과로 다룬다. 창을 닫고 끝이 다음 창의 시작(이분 탐색 기준)이 된다. 창의 앞쪽 병합은 보지 않는다 — 검증은 늘 끝 하나만 돌리므로 끝이 CI가 확인한 트리면 그 앞은 덮였다.
+  - 결과 문구는 `skipped — tree identical to CI-verified head <sha7> of PR #M`(묶음이면 `, covering #a #b`)이다. 로그(`#N: post-merge check skipped — …`)·티켓 기록(`post_merge`)·스펙 리포트·Slack의 "Ticket done" 알림에 남아 통과·`deferred`·지금의 `skipped`(검증 꺼짐·CI 없는 PR)와 구별된다. 병합 뒤 검증 시간은 0이다.
+  - 늘 도는 경우: 창에 스펙 완료가 적혀 있을 때(이유 `every`·`spec_end`·`run_end`와 상관없이, 창이 빈 스펙 끝 검증 #34 포함 — 저장소가 스펙 끝에만 더 무거운 검증을 돌릴 수 있게), 마지막 병합에 CI 확인 head가 없을 때(`CI_SKIP_REGEX`로 건너뛴 PR, 스펙을 끝낸 문서 PR, 루프 밖 병합, 설정을 켜기 전에 쌓인 병합, `ci_head`가 없는 옛 상태 파일), 트리가 다를 때(CI 뒤 push, 마지막 루프 병합 뒤 사람의 병합, CI 뒤 base 이동), 무인 수습 뒤 재검증. 설정이 켜졌는데 돌면 `#N: post-merge check runs — <까닭> (POST_MERGE_SKIP_SAME_TREE=1)` 한 줄을 남긴다(트리가 다르면 두 트리의 sha7).
+  - CI 확인 head가 로컬에 없으면(브랜치가 지워짐) `git fetch origin <sha>`로 받고, 그래도 없으면 GitHub API(`repos/<owner>/<repo>/git/commits/<sha>`)로 트리를 읽는다. 둘 다 안 되면 돌린다.
+  - 다른 값(`yes` 등)이면 시작 전에 종료 코드 2로 거부한다. 시작 줄(`--dry-run` 포함)의 `post-merge check: on …` 끝에 `; skipped when the tree is the one CI passed on, except at a spec end (POST_MERGE_SKIP_SAME_TREE=1)`가 붙는다. `0`이면 로그·기록·상태 파일·gh 호출이 전과 같다.
+  - 검증 명령에 넘기는 env(`TICKET_LOOP_POST_MERGE_WHY`·`_SPEC_COMPLETE`)는 그대로다.
+- 스모크: 진짜 git 저장소로 건너뜀(묶음·한 건·루프 끝), 트리 다름(CI 뒤 push), 사람의 병합, 스펙 끝(env 그대로), CI 확인 head 없음, 수습 뒤 재검증, 설정 꺼짐, origin에서 받아 오기, GitHub API 폴백과 그 실패, 상태 파일 저장·읽기와 `ci_head` 없는 옛 상태 파일, CI 확인 head 기록(앞뒤 head 비교·설정 꺼지면 head를 읽지 않음), `run_ticket` 연결, 값 검사·종료 코드 2, 리포트 행, `--dry-run` 시작 줄(`/bin/bash` 3.2 포함)을 본다.
+- 문서: `--help` 설정 목록, `docs/loop*.md`(CI와 다른 검사를 돌리는 저장소는 켜지 말라는 경고), 가이드 6장 변수 표·7장 6단계·부록 D·E, PDF, `setup-ticket-loop` 스킬(결정 표의 `POST_MERGE_SKIP_SAME_TREE` 행 — `POST_MERGE_CMD`의 검사가 모두 PR CI job에서 같은 명령으로 돌 때만 `1`, 아니면 비우고 이유를 보고, `loop.env` 변수 목록, dry-run 확인 문구).
+- 이미 설치된 저장소: 그대로 두면 동작이 바뀌지 않는다. `POST_MERGE_CMD`가 PR CI와 같은 검사인 저장소(예: pdmate·pms-postgres의 `pnpm test:db:up && pnpm test`)는 `.ticket-loop/loop.env`에 `POST_MERGE_SKIP_SAME_TREE="${POST_MERGE_SKIP_SAME_TREE:-1}"`를 더하면 같은 트리의 검증이 건너뛰어진다. CI에 없는 검사를 돌리는 저장소(예: rental-portal의 `test:integration`)는 켜지 않는다. 켠 뒤 첫 검증은 그 전에 쌓인 병합에 CI 확인 head가 없어 한 번 돈다.
+
 ## 0.9.34 — 2026-11-29
 
 개선 하나(#72)다. 시작할 때 `POST_MERGE_PORT`가 점유돼 있어도 루프는 로그에 note 한 줄만 남기고 워커를 띄웠다. 워커는 그 포트가 필요한 PR 전 검증을 돌리지 못하고 기다리다 `worker_no_pr`로 멈췄다. 실측(rsrehab/rental-portal #940, 키트 0.9.31, cmux): 사람이 띄운 `pnpm dev`가 포트 3000을 쥔 채 루프가 시작됐고, 73분 24초 뒤 멈췄다. dev 서버를 끄자 3분 56초 만에 PR이 열렸다.

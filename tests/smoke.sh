@@ -1516,6 +1516,104 @@ out="$(pmw "POST_MERGE=0; printf '%s' '$st' > \"\$PM_STATE_FILE\"; pm_load; pm_f
 [[ "$out" == '[40]' ]] || fail "검증이 꺼진 실행이 스펙 끝 검증을 돌리거나 비움: $out"
 echo "ok  창이 빈 채 닫힌 스펙의 루프 끝 검증(#34)"
 
+# 같은 트리면 병합 뒤 검증을 건너뛴다(POST_MERGE_SKIP_SAME_TREE=1, #73): 루프는 직렬이라 PR head 는 병합 직전 기본 브랜치 위에 있고, 그 트리를 CI 가
+# 방금 통과했다. 창의 마지막 병합의 CI 확인 head(창의 넷째 칸) 트리가 검증할 끝의 트리와 같고 스펙 완료가 없으면 검증 명령·정리·포트 대기 없이
+# 통과로 다룬다 — 창을 닫고 끝이 다음 창의 시작. 트리가 다르거나(CI 뒤 push·사람의 병합), CI 확인 head 가 없거나(CI 없는 병합·지난 상태 파일),
+# 스펙 끝·수습 뒤 재검증이면 돌고 왜 도는지 한 줄을 남긴다. 설정이 꺼졌으면 전과 같다
+tree7() { git -C "$W/repo" rev-parse "$1^{tree}" | cut -c1-7; }
+CH4="$(git -C "$W/repo" -c user.name=t -c user.email=t@t commit-tree "$C4^{tree}" -p "$C3" -m 'PR #24 head')"    # 병합된 끝(C4)과 트리가 같은 PR head
+CHX="$(git -C "$W/repo" -c user.name=t -c user.email=t@t commit-tree "$C3^{tree}" -p "$C3" -m 'PR #24 head')"    # CI 뒤에 push 가 끼어 병합된 끝과 트리가 다른 head
+CH3="$(git -C "$W/repo" -c user.name=t -c user.email=t@t commit-tree "$C3^{tree}" -p "$C2" -m 'PR #23 head')"    # #13 의 PR head — 그 뒤 사람이 #14 를 병합했다
+WIN4CI="$(printf '11\t21\t%s\t\n12\t22\t%s\t\n13\t23\t%s\t\n14\t24\t%s\t%s' "$C1" "$C2" "$C3" "$C4" "$CH4")"
+same() { pmw "PM_BASE=$C0; POST_MERGE_SKIP_SAME_TREE=1; PM_PENDING=\"$WIN4CI\"; POST_MERGE_CMD='touch \"\$W/ran\"'; rm -f \"\$W/ran\"; $1; rc=0; run_post_merge 14 \${TAG:-} || rc=\$?
+  echo \"RC=\$rc\"; echo \"RESULT=\$POST_MERGE_RESULT\"; echo \"WIN=\$PM_BASE|\$(pm_count)\"; echo \"HEAD=\$(git -C \"\$W/wt\" rev-parse HEAD)\"; echo \"PH=\$PH_POST\"
+  [[ -e \"\$W/ran\" ]] && echo RAN || echo NOT-RAN; { ls .ticket-loop 2>/dev/null || true; } | sed 's/^/FILE /'"; }
+out="$(same :)"
+grep -qxF "RESULT=skipped — tree identical to CI-verified head $(s7 "$CH4") of PR #24, covering #11 #12 #13 #14" <<<"$out" \
+  && grep -qxF "#14: post-merge check skipped — tree identical to CI-verified head $(s7 "$CH4") of PR #24, covering #11 #12 #13 #14" <<<"$out" \
+  && grep -qx 'RC=0' <<<"$out" && grep -qx NOT-RAN <<<"$out" && grep -qxF "WIN=$C4|0" <<<"$out" && grep -qxF "HEAD=$C4" <<<"$out" && grep -qx 'PH=0' <<<"$out" \
+  && ! grep -q '^FILE post-merge-14' <<<"$out" && ! grep -q 'post-merge check runs\|post-merge check started\|cleaned the check worktree' <<<"$out" \
+  || fail "#73: 같은 트리면 건너뛰고 통과로 다뤄야 함: $out"
+pmw "POST_MERGE_SKIP_SAME_TREE=1; PM_BASE=$C0; PM_PENDING=\"$WIN4CI\"; run_post_merge 14 2>/dev/null; jq -c . \"\$PM_STATE_FILE\"" | grep -qxF "{\"base\":\"$C4\",\"pending\":[],\"spec_complete\":[]}" \
+  || fail "#73: 건너뛴 뒤 상태 파일의 base 가 기본 브랜치 끝이 아님"
+# 창에 이 티켓 하나면 꼬리 없이. 루프 끝 검증(-end)도 같은 규칙이다
+out="$(same "PM_PENDING=\"\$(tail -n 1 <<<\"$WIN4CI\")\"")"
+grep -qxF "RESULT=skipped — tree identical to CI-verified head $(s7 "$CH4") of PR #24" <<<"$out" || fail "#73: 창에 그 티켓 하나일 때의 건너뜀: $out"
+out="$(pmw "POST_MERGE_SKIP_SAME_TREE=1; PM_BASE=$C0; PM_PENDING=\"$WIN4CI\"; POST_MERGE_CMD='exit 1'; issue_title() { echo t; }; pm_flush_end")"
+grep -qxF "post-merge check at the end of the run: skipped — tree identical to CI-verified head $(s7 "$CH4") of PR #24, covering #11 #12 #13 #14" <<<"$out" || fail "#73: 루프 끝 검증의 건너뜀: $out"
+# 돌리는 경우 — 각각 왜 도는지 한 줄
+runs() { grep -qx RAN <<<"$1" && grep -qE '^RESULT=passed in [0-9]+s' <<<"$1" && grep -qxF "#14: post-merge check runs — $2 (POST_MERGE_SKIP_SAME_TREE=1)" <<<"$1"; }
+out="$(same "PM_PENDING=\"\$(sed '\$d' <<<\"$WIN4CI\"; printf '14\t24\t%s\t%s' $C4 $CHX)\"")"
+runs "$out" "tree $(tree7 "$C4") of main at $(s7 "$C4") differs from tree $(tree7 "$C3") of CI-verified head $(s7 "$CHX") of PR #24" || fail "#73: CI 뒤 push 로 트리가 다른데 돌지 않음: $out"
+out="$(pmv "POST_MERGE_SKIP_SAME_TREE=1; PM_PENDING=\"\$(head -n 2 <<<\"$WIN4CI\"; printf '13\t23\t%s\t%s' $C3 $CH3)\"; POST_MERGE_CMD='echo ran > \"\$W/ran\"'; rm -f \"\$W/ran\"; run_post_merge 13 || true; [[ -e \"\$W/ran\" ]] && echo RAN")"
+grep -qx RAN <<<"$out" && grep -qxF "#13: post-merge check runs — tree $(tree7 "$C4") of main at $(s7 "$C4") differs from tree $(tree7 "$C3") of CI-verified head $(s7 "$CH3") of PR #23 (POST_MERGE_SKIP_SAME_TREE=1)" <<<"$out" \
+  || fail "#73: 마지막 루프 병합 뒤 사람의 병합이 끼었는데 돌지 않음: $out"
+ENVC73='touch "$W/ran"; echo "env spec=[$TICKET_LOOP_POST_MERGE_SPEC_COMPLETE]"'
+out="$(same "PM_SPEC_COMPLETE=40; PM_WHY_KEY=every; POST_MERGE_CMD='$ENVC73'")"
+runs "$out" "spec #40 complete — spec-end checks always run" && [[ "$(grep -h '^env ' "$W/repo/.ticket-loop/post-merge-14.log")" == 'env spec=[40]' ]] || fail "#73: 스펙 끝은 트리가 같아도 돌아야 함: $out"
+out="$(same "PM_PENDING=\"$WIN4\"")"
+runs "$out" "no CI-verified head for the last merge #14 (PR #24) — merged without CI checks or outside the loop, or queued while the setting was off" || fail "#73: 마지막 병합에 CI 확인 head 가 없는데(CI 없는 PR) 돌지 않음: $out"
+out="$(same "TAG=-after-triage")"
+runs "$out" "re-checks after triage always run" && grep -q '^FILE post-merge-14-after-triage.log$' <<<"$out" || fail "#73: 수습 뒤 재검증은 늘 돌아야 함: $out"
+out="$(same "POST_MERGE_SKIP_SAME_TREE=0")"
+grep -qx RAN <<<"$out" && grep -qE '^RESULT=passed in [0-9]+s, covering #11 #12 #13 #14$' <<<"$out" && ! grep -q 'post-merge check runs —' <<<"$out" || fail "#73: 설정이 꺼졌으면 전과 같아야 함: $out"
+# CI 확인 head 가 로컬에 없으면(브랜치가 지워짐) origin 에서 받아 오고, 그래도 없으면 GitHub API 로 트리를 읽는다. 둘 다 안 되면 돈다
+git clone -q "$W/origin.git" "$W/other" 2>/dev/null
+CHO="$(git -C "$W/other" -c user.name=t -c user.email=t@t commit-tree "$C4^{tree}" -p "$C3" -m 'PR #24 head (origin only)')"; git -C "$W/other" push -q origin "$CHO:refs/heads/pr-24" 2>/dev/null
+! git -C "$W/repo" cat-file -e "$CHO" 2>/dev/null || fail "#73 픽스처: origin 에만 있어야 할 커밋이 로컬에 있음"
+out="$(same "PM_PENDING=\"\$(sed '\$d' <<<\"$WIN4CI\"; printf '14\t24\t%s\t%s' $C4 $CHO)\"")"
+grep -qxF "RESULT=skipped — tree identical to CI-verified head $(s7 "$CHO") of PR #24, covering #11 #12 #13 #14" <<<"$out" || fail "#73: 로컬에 없는 CI 확인 head 를 origin 에서 받아 비교하지 않음: $out"
+GONE=0123456789abcdef0123456789abcdef01234567
+out="$(same "PM_PENDING=\"\$(sed '\$d' <<<\"$WIN4CI\"; printf '14\t24\t%s\t%s' $C4 $GONE)\"; gh() { echo \"GH \$*\" > \"\$W/gh-call\"; echo $(git -C "$W/repo" rev-parse "$C4^{tree}"); }")"
+grep -qxF "RESULT=skipped — tree identical to CI-verified head $(s7 "$GONE") of PR #24, covering #11 #12 #13 #14" <<<"$out" && [[ "$(cat "$W/gh-call")" == "GH api repos/o/r/git/commits/$GONE --jq .tree.sha" ]] \
+  || fail "#73: 받아 오지 못한 CI 확인 head 의 트리를 GitHub API 로 읽지 않음: $out"
+out="$(same "PM_PENDING=\"\$(sed '\$d' <<<\"$WIN4CI\"; printf '14\t24\t%s\t%s' $C4 $GONE)\"; gh() { return 1; }")"
+runs "$out" "could not read the tree of CI-verified head $(s7 "$GONE") of PR #24" || fail "#73: CI 확인 head 의 트리를 못 읽었는데 돌지 않음: $out"
+# 창의 넷째 칸은 상태 파일의 pending[].ci_head 로 저장·읽힌다(없으면 그 필드를 쓰지 않는다). 그 필드가 없는 지난 상태 파일은 빈 칸으로 읽어 검증이 돈다
+out="$(pmw "pm_add 13 23 $C3; pm_add 14 24 $C4 $CH4; jq -c .pending \"\$PM_STATE_FILE\"; PM_PENDING=; pm_load; tr '\t\n' '^\$' <<<\"\$PM_PENDING\"; echo
+  echo \"DESC=\$(pm_describe $C4 \"\$W/repo\")\"; pm_window_json | jq -c .pending")"
+[[ "$out" == "[{\"issue\":13,\"pr\":23,\"commit\":\"$C3\"},{\"issue\":14,\"pr\":24,\"commit\":\"$C4\",\"ci_head\":\"$CH4\"}]"$'\n'"13^23^$C3\$14^24^$C4^$CH4\$"$'\n'"DESC=#14 (PR #24, commit $(s7 "$C4"))"$'\n'"[{\"issue\":13,\"pr\":23,\"commit\":\"$C3\"},{\"issue\":14,\"pr\":24,\"commit\":\"$C4\"}]" ]] \
+  || fail "#73: 창의 CI 확인 head 저장·읽기: $out"
+out="$(pmw "POST_MERGE_SKIP_SAME_TREE=1; printf '%s' '{\"base\":\"$C0\",\"pending\":[{\"issue\":14,\"pr\":24,\"commit\":\"$C4\"}],\"spec_complete\":[]}' > \"\$PM_STATE_FILE\"; pm_load; rc=0; run_post_merge 14 || rc=\$?; echo \"RC=\$rc RESULT=\$POST_MERGE_RESULT\"")"
+grep -qE '^RC=0 RESULT=passed in [0-9]+s$' <<<"$out" && grep -qF '#14: post-merge check runs — no CI-verified head for the last merge #14 (PR #24)' <<<"$out" || fail "#73: ci_head 없는 지난 상태 파일: $out"
+# CI 확인 head: 체크를 보기 전과 통과한 뒤의 PR head 가 같을 때만 남긴다. 설정이나 검증이 꺼졌으면 head 를 읽지 않는다
+sed -n '/^CI_HEAD=""$/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" > "$W/cihead.sh"
+grep -q '^ci_passed_at_head() {' "$W/cihead.sh" || fail "ci_passed_at_head 를 찾지 못함"
+cih() { POST_MERGE_SKIP_SAME_TREE="$1" POST_MERGE="$2" HEADS="$3" CIRC="$4" FN="$W/cihead.sh" CNT="$W/cih-reads" bash -c '
+  set -euo pipefail; source "$FN"; log() { shift; echo "LOG $*"; }; echo 0 > "$CNT"
+  pr_head_sha() { local k hs; k="$(cat "$CNT")"; echo $((k + 1)) > "$CNT"; read -r -a hs <<<"$HEADS"; echo "${hs[$k]:-}"; }
+  ci_passed() { return "$CIRC"; }
+  rc=0; ci_passed_at_head 7 || rc=$?; echo "RC=$rc CI_HEAD=[$CI_HEAD] READS=$(cat "$CNT")"' 2>&1; }
+[[ "$(cih 1 1 "$CH4 $CH4" 0)" == "RC=0 CI_HEAD=[$CH4] READS=2" && "$(cih 1 1 "$CH4 $CH4" 1)" == 'RC=1 CI_HEAD=[] READS=1' \
+   && "$(cih 0 1 "$CH4 $CH4" 0)" == 'RC=0 CI_HEAD=[] READS=0' && "$(cih 0 1 "$CH4 $CH4" 1)" == 'RC=1 CI_HEAD=[] READS=0' && "$(cih 1 0 "$CH4 $CH4" 0)" == 'RC=0 CI_HEAD=[] READS=0' \
+   && "$(cih 1 1 "$CH4 $CHX" 0)" == "LOG PR #7: could not pin the head CI passed on ($(s7 "$CH4") before the checks, $(s7 "$CHX") after) — the post-merge check will not be skipped for this merge"$'\n''RC=0 CI_HEAD=[] READS=2' \
+   && "$(cih 1 1 "" 0)" == 'LOG PR #7: could not pin the head CI passed on (? before the checks, ? after) — the post-merge check will not be skipped for this merge'$'\n''RC=0 CI_HEAD=[] READS=2' ]] \
+  || fail "#73: CI 확인 head 기록: $(cih 1 1 "$CH4 $CH4" 0) / $(cih 1 1 "$CH4 $CHX" 0) / $(cih 0 1 "$CH4 $CH4" 0)"
+# run_ticket 연결: CI 확인은 ci_passed_at_head 로, 창에는 그 head 를 넣는다. CI 가 붙지 않는 PR 은 head 를 비운다(병합 뒤에 headRefOid 를 다시 묻지 않는다)
+rt="$(sed -n '/^run_ticket() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh")"
+grep -qF '    if ci_passed_at_head "${pr}"; then' <<<"$rt" && ! grep -qE '(^|[^_])ci_passed "\$\{pr\}"' <<<"$rt" \
+  && grep -qF "pm_add \"\${n}\" \"\${pr}\" \"\$(gh pr view \"\${pr}\" --json mergeCommit -q '.mergeCommit.oid // empty' 2>/dev/null || true)\" \"\$CI_HEAD\"" <<<"$rt" \
+  && grep -qF '      ci_sec=-1; CI_HEAD=""' <<<"$rt" && ! grep -q 'headRefOid' <<<"$rt" \
+  || fail "#73: run_ticket 이 CI 확인 head 를 창에 넣지 않음"
+# 값 검사: 0·1(없으면 0)만, 그 밖은 시작 전에 종료 코드 2
+samec() { sed -n '/^\[\[ "$POST_MERGE_SKIP_SAME_TREE" =~/p' "$KIT/files/scripts/ticket-loop.sh" | POST_MERGE_SKIP_SAME_TREE="$1" bash 2>&1; }
+[[ -z "$(samec 0)" && -z "$(samec 1)" ]] && grep -qxF "POST_MERGE_SKIP_SAME_TREE must be 0 or 1 (got 'yes')" <<<"$(samec yes)" && grep -q "got '01'" <<<"$(samec 01)" \
+  && grep -qxF 'POST_MERGE_SKIP_SAME_TREE="${POST_MERGE_SKIP_SAME_TREE:-0}"' "$KIT/files/scripts/ticket-loop.sh" || fail "#73: POST_MERGE_SKIP_SAME_TREE 값 검사: [$(samec yes)]"
+(cd "$T" && POST_MERGE_SKIP_SAME_TREE=yes bash scripts/ticket-loop.sh --dry-run >/dev/null 2>&1) && fail "POST_MERGE_SKIP_SAME_TREE=yes 인데 실행됨" || [[ $? -eq 2 ]] || fail "POST_MERGE_SKIP_SAME_TREE=yes 종료 코드가 2 가 아님"
+# 리포트: 건너뛴 결과는 통과·deferred·skipped 와 다른 문구로 나오고 병합 뒤 검증 시간은 0(—)
+jq -rn --arg prefix issue- --arg now "2026-10-21 09:00" --argjson spec '{"number":60,"title":"스펙","state":"CLOSED","url":"https://x/60"}' \
+  --argjson issues '[{"number":61,"title":"T01: 하나","state":"closed","url":"https://x/61","assignees":0}]' \
+  --argjson prs '[{"number":71,"title":"P1","body":"","state":"MERGED","url":"https://x/p71","createdAt":"2026-10-21T00:30:00Z","mergedAt":"2026-10-21T00:40:00Z","headRefName":"issue-61-a"}]' \
+  --argjson recs '[{"spec":60,"issue":61,"title":"T01: 하나","result":"merged","started":"2026-10-21T00:00:00Z","finished":"2026-10-21T00:41:00Z","wall_sec":2460,"impl_sec":1800,"repair_sec":0,"ci_wait_sec":600,"post_merge_sec":0,"repairs":0,"agent":"claude","pr":71,"ci_sec":500,"post_merge":"skipped — tree identical to CI-verified head abc1234 of PR #71","post_merge_why":"run_end","model":"Opus 5.5"}]' \
+  "$RJQ" > "$W/report73.html" || fail "#73 리포트 jq 실패"
+grep -F 'https://x/61"' "$W/report73.html" | grep -qF '0 repairs · post-merge check skipped — tree identical to CI-verified head abc1234 of PR #71 (run_end)</div></td><td class="nw">30m</td><td class="nw">10m</td><td class="nw">—</td>' \
+  || fail "#73 리포트: $(grep -F 'https://x/61' "$W/report73.html")"
+# Slack 의 티켓 완료 알림에도 건너뛴 것이 보인다(돌린 검증은 전처럼 적지 않는다)
+grep -qF 'notify "Ticket done" "#${n} ${title} — PR #${pr}, $(( ($(date +%s) - started_at) / 60 ))m${PM_SKIP:+, post-merge check ${PM_SKIP}}" done' "$KIT/files/scripts/ticket-loop.sh" \
+  && sed -n '/^run_ticket() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" | grep -q '^  PM_SKIP=""   # ' \
+  || fail "#73: 티켓 완료 알림에 건너뛴 병합 뒤 검증이 없음"
+echo "ok  같은 트리면 병합 뒤 검증 건너뛰기(#73) — 건너뜀·트리 다름·사람의 병합·스펙 끝·CI 없음·수습 뒤·지난 상태 파일·CI 확인 head"
+
 # 검증 워크트리 정리(#48): 검증 하나가 시작할 때마다 검증 워크트리를 기본 브랜치 끝 그대로 되돌린다 — 추적 파일의 수정은 버리고, 추적 안 된
 # 파일·무시된 파일(중첩 git 저장소·빈 디렉터리 포함)은 지운다. POST_MERGE_KEEP(.gitignore 꼴)에 맞는 것만 남기고, POST_MERGE_COPY 는 그 뒤에 놓는다.
 # 2026-11 rsrehab/rental-portal 실측(#47) — 재사용하는 검증 워크트리에 .next/dev/cache 가 검증마다 쌓여 57GB 가 됐다.
@@ -1659,6 +1757,10 @@ for shell in "${shells[@]}"; do
     [[ $rc -eq 0 ]] && ! grep -q 'syntax error' <<<"$out" && sed 's/^\[[^]]*\] //' <<<"$out" | grep -qxF "${c#*|}" \
       || fail "시작 줄의 검증 주기($shell, POST_MERGE_EVERY=${c%%|*}, rc=$rc): $out"
   done
+  # 같은 트리면 건너뛰는 설정(#73)은 켜졌을 때만 시작 줄에 붙는다(꺼졌으면 위 기대값 그대로)
+  rc=0; out="$(cd "$T" && HOME="$DS/home" PATH="$DS/bin:$PATH" BACKEND=tmux AGENT=codex POST_MERGE_CMD=c POST_MERGE_RETRY_CMD= POST_MERGE_EVERY=1 POST_MERGE_SKIP_SAME_TREE=1 "$shell" scripts/ticket-loop.sh --dry-run 2>&1)" || rc=$?
+  [[ $rc -eq 0 ]] && sed 's/^\[[^]]*\] //' <<<"$out" | grep -qxF 'post-merge check: on — c; skipped when the tree is the one CI passed on, except at a spec end (POST_MERGE_SKIP_SAME_TREE=1)' \
+    || fail "시작 줄의 같은 트리 건너뛰기 설정($shell, rc=$rc): $out"
 done
 out="$(cd "$T" && HOME="$DS/home" PATH="$DS/bin:$PATH" BACKEND=tmux AGENT=codex POST_MERGE_CMD=c bash scripts/ticket-loop.sh --dry-run --skip-post-merge 2>&1)" || fail "--skip-post-merge --dry-run 실패: $out"
 sed 's/^\[[^]]*\] //' <<<"$out" | grep -qxF 'post-merge check: off' || fail "검증을 끈 실행의 시작 줄: $out"
@@ -3370,7 +3472,7 @@ grep -A1 '^  ensure_agent_started "${n}" "${handle}"$' <<<"$RT" | grep -qx '  ph
   && grep -qxF '  phase "" "$created"   # 구현은 PR이 열린 때까지(GitHub 시각)' <<<"$RT" \
   && grep -qF 'local round=0 state ci_from="$created"' <<<"$RT" \
   && grep -qF '    phase ci "$ci_from"; ci_from=""' <<<"$RT" \
-  && grep -A1 '^    if ci_passed "${pr}"; then$' <<<"$RT" | grep -qx '      phase ""' \
+  && grep -A1 '^    if ci_passed_at_head "${pr}"; then$' <<<"$RT" | grep -qx '      phase ""' \
   && grep -B1 'repair "${handle}" "PR #${pr} 이 ${BASE_BRANCH}과 충돌한다' <<<"$RT" | grep -qx '      phase repair' \
   && grep -A1 '^  if \[\[ $rc -ne 0 \]\]; then$' <<<"$RT" | grep -q '^    phase ""' \
   && grep -qxF '  PH_NAME=""; PH_AT="$started_at"; PH_IMPL=0; PH_REPAIR=0; PH_CI=0; PH_POST=0; PH_WAITED=0' <<<"$RT" \
