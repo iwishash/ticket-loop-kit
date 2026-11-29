@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.33 — 2026-11-29
+
+개선 하나(#12)다. 워커가 사용량 한도에 걸리면 루프가 바로 `usage_limit`로 멈췄다. Claude Code는 재설정 시각에 워커를 스스로 이어 가므로, 워커는 루프 밖에서 PR을 열었고 CI 확인·병합·병합 뒤 검증·워크트리 정리는 사람이 손으로 했다(#52 실측 — 2026-11, 키트 0.9.23, cmux, Opus 5.5, 주간 한도).
+
+- **사용량 한도에 걸린 워커를 재설정까지 기다려 이어 간다(#12).** PR 대기(`wait_for_pr`)와 수리 대기(`repair`)에서 idle인 워커의 화면에 `USAGE_LIMIT_REGEX`가 맞으면 멈추지 않고 기다린다(`usage_limit_wait`).
+  - 시작할 때 로그·알림을 한 번 남긴다: `#N: worker hit the usage limit (<맞은 줄>) — waiting up to 3h for it to resume`. Slack·데스크톱 알림 제목은 `Ticket loop waiting — usage limit`(Slack 아이콘 :hourglass_flowing_sand:, 멘션 없음)이다.
+  - 대기 간격(`PROGRESS_SEC`, 0이면 10분)마다 다시 본다. PR이 열렸거나(PR 대기만), 세션 기록이 갱신됐거나(`session_active_recently` — 한도 문구가 아직 화면 끝에 남아 있어도), 한도 문구가 화면 끝 25줄에서 사라졌으면 이어 간 것이다. `#N: the worker resumed after 59m of the usage-limit wait (the limit message left the screen) — back to the usual wait`를 찍고 평소 흐름(strike 0부터, PR 대기 → CI → 병합)으로 돌아간다.
+  - 화면의 재설정 시각은 읽지 않는다. 재설정이 상한보다 멀어도 상한까지 기다린다. 상한은 새 설정 `USAGE_LIMIT_WAIT_SEC`(기본 10800초 = 3시간)이다. 넘기면 지금처럼 `usage_limit`로 멈추고(수습 없음) 사유 끝에 `(waited 3h)`를 붙인다. `0`이면 기다리지 않고 전처럼 바로 멈춘다. 정수가 아니면 시작하지 않는다(종료 코드 2). 상한은 티켓 한 건에 걸린 대기를 모두 더해 잰다 — 이어 감 신호가 거짓이어도(한도 줄이 잠깐 화면 끝 밖으로 밀림 등) 대기마다 3시간과 마감 밀기를 처음부터 주어 티켓이 끝없이 머물지 않게 한다. 두 번째 대기는 남은 만큼만 기다리고(`waiting up to 1h …`), 사유의 `(waited …)`는 그 티켓에서 기다린 시간 전부다.
+  - 기다린 시간은 티켓 제한 시간(`TICKET_TIMEOUT_SEC`)에 세지 않는다. 대기 함수가 자기 마감을 기다린 만큼 밀고, 기다린 초는 티켓마다 `LIMIT_WAIT_FILE`로 부모에 넘어간다(`wait_for_pr`는 `bg_wait` 서브셸에서 돈다). `run_ticket`은 대기마다 `ticket_deadline`(시작 + 제한 시간 + 기다린 초)을 넘기므로, 뒤따르는 충돌·CI 수리도 밀린 마감을 쓴다. 타임아웃 사유에는 `(14400s + 3h waiting for the usage limit)`처럼 기다린 시간이 붙는다.
+  - 티켓 기록(`tickets.jsonl`)에 기다린 초를 `usage_limit_wait_sec`로 남긴다(기다렸을 때만). `phase`는 그 시간을 그동안 열려 있던 단계(구현·수리)에서 뺀다. 그래서 리포트의 구현 몫이 늘어 보이지 않고 회색 나머지로 보인다. 리포트 행의 결과 브리프에 `waited 1h 0m for the usage limit`가 붙는다.
+  - 수습 세션(`wait_for_verdict`)은 바꾸지 않았다. 한도에 걸리면 기다리지 않고 전처럼 바로 `usage_limit`로 멈춘다. codex 프리셋은 한도 정규식이 비어 있어 해당 없다.
+  - npx 설치기가 새로 만드는 `loop.env`에 `USAGE_LIMIT_WAIT_SEC` 주석 줄을 더했다.
+  - 실측하지 않은 것: 고친 루프로 실제 한도를 기다려 보지는 않았다(가짜 화면·가짜 시계). 한도가 풀린 뒤 Claude Code 화면에서 한도 문구가 화면 끝 25줄 밖으로 밀려나는지는 모른다 — 세션 기록 갱신이 먼저 잡을 것으로 본다. 한도 대기 중에 PR이 열려 끝난 경우, PR 생성 뒤 루프가 알아채기까지 기다린 몫(대기 간격 한 번까지)도 구현 단계에서 빠진다. Orca 백엔드에서 화면 읽기가 다른 경우와 `MODEL_FALLBACK`(모델별 한도에서만 뜻이 있다)은 범위 밖이다.
+
 ## 0.9.32 — 2026-11-23
 
 결함 둘(#67, #69)과 개선 하나(#68)다. #67·#68은 PR #70이다. 멈춘 티켓을 사람이 이어받아 루프 밖에서 병합하면, 다음 실행은 그 티켓 몫으로 남은 것을 하나도 정리하지 않았고 그 병합은 병합 뒤 검증을 거치지 않았다. `ticket-state.sh`는 남은 워커 세션을 보여주지 않으면서 워커 프로세스를 "루프 잠금" 칸에 찍었다. 그리고 긴 검증을 백그라운드로 띄우고 턴을 끝낸 워커를 루프가 3분도 안 되어 "PR 없이 멈춤"으로 끝냈다(#69).

@@ -147,8 +147,14 @@ set -euo pipefail
 #                       못 찾으면 리포트에 not recorded
 #   USAGE_LIMIT_REGEX   워커 화면 끝 25줄에서 사용량 한도 문구를 찾는 정규식(ERE, 대소문자를 가리지 않는다) (claude: "usage limit reached|
 #                       (weekly|[0-9]+-hour) limit reached|(hit|reached) your( [a-z0-9-]+)?( [a-z0-9-]+)? limit", codex·그 외: 없음).
-#                       idle인 워커의 화면에 맞으면 strike를 세지 않고 usage_limit로 바로 멈춘다 — 무인 수습은 띄우지 않는다(같은 한도에 걸린다).
+#                       idle인 워커의 화면에 맞으면 strike를 세지 않고 한도가 풀리기를 USAGE_LIMIT_WAIT_SEC까지 기다린다. 넘기면 usage_limit로
+#                       멈춘다 — 무인 수습은 띄우지 않는다(같은 한도에 걸린다). 수습 세션의 화면에 맞으면 기다리지 않고 바로 멈춘다.
 #                       비우면 감지하지 않는다. 아래 "화면 분류" 절
+#   USAGE_LIMIT_WAIT_SEC  사용량 한도에 걸린 워커를 기다리는 상한 (기본 10800초 = 3시간). Claude Code는 재설정 시각에 워커를 스스로 이어 간다 —
+#                       루프는 화면의 재설정 시각을 읽지 않고, 대기 간격(PROGRESS_SEC, 0이면 10분)마다 화면을 다시 본다. 한도 문구가 화면 끝에서
+#                       사라지거나 세션 기록이 갱신되거나 PR이 열리면 평소 흐름으로 돌아간다. 기다린 시간은 티켓 제한 시간(TICKET_TIMEOUT_SEC)에
+#                       세지 않는다(마감을 그만큼 민다). 상한은 티켓 한 건의 대기를 모두 더해 잰다. 기다리기 시작할 때마다 알린다.
+#                       0이면 기다리지 않고 바로 usage_limit로 멈춘다(#12)
 #   PERMISSION_PROMPT_REGEX  워커 화면 끝에서 권한 확인 창 문구를 찾는 정규식(ERE) (claude: "Do you want to proceed\?", codex·그 외: 없음). 그 줄이 든
 #                       화면이 PROMPT_STALL_SEC(300초) 동안 글자 그대로면 idle 신호가 없어도 worker_no_pr로 멈춘다. 루프는 확인 창에 답하지 않는다.
 #                       비우면 감지하지 않는다
@@ -168,7 +174,8 @@ set -euo pipefail
 #   TRIAGE_LABEL        수습 세션이 낸 수정 PR에 붙이는 라벨 (기본 loop-triage, 없으면 만든다) — 사람이 나중에 몰아서 본다
 #
 # 멈추는 조건(루프 종료, 워크트리는 조사용으로 남긴다):
-#   - 워커가 PR 없이 멈춤(질문·실패, 확인 창에 PROMPT_STALL_SEC 머묾) / 워커가 사용량 한도에 걸림(usage_limit — 수습 없음) / 티켓 타임아웃 /
+#   - 워커가 PR 없이 멈춤(질문·실패, 확인 창에 PROMPT_STALL_SEC 머묾) / 워커의 사용량 한도가 USAGE_LIMIT_WAIT_SEC 안에 풀리지 않음(usage_limit —
+#     수습 없음) / 티켓 타임아웃(사용량 한도를 기다린 시간은 빼고 잰다) /
 #     백엔드 터미널 끊김(터미널·앱이 없음, 앱이 TERMINAL_UNRESPONSIVE_SEC 넘게 응답하지 않음 — 사유가 셋을 가르고, 워커가 루프 밖에서 PR을 열 수
 #     있으니 다시 돌리기 전에 보라고 적는다) / 에이전트 기동 실패 / cmux 워크스페이스를 만들지 못함(앱이 없음, 앱이 TERMINAL_UNRESPONSIVE_SEC
 #     넘게 응답하지 않음 — 사유에 CLI 문구를 싣고, 앱이 뒤늦게 워크스페이스를 만들어 워커가 루프 밖에서 돌 수 있다고 적는다. 앱이 답한 뒤
@@ -335,6 +342,8 @@ IDLE_STRIKES="${IDLE_STRIKES:-3}"            # PR 없이 연속 idle이면 멈�
 IDLE_RECHECK_SEC="${IDLE_RECHECK_SEC:-30}"   # idle을 잡은 뒤 다시 보기까지 쉬는 간격
 BACKGROUND_WAIT_SEC="${BACKGROUND_WAIT_SEC:-900}"   # 백그라운드 대기 문구(BACKGROUND_WAIT_REGEX)가 든 같은 화면의 idle을 strike 없이 기다리는 상한.
                           # 0이면 끔(background_waiting). 위 셋은 loop.env·환경변수로 바꾼다
+USAGE_LIMIT_WAIT_SEC="${USAGE_LIMIT_WAIT_SEC:-10800}"   # 사용량 한도 문구가 든 idle 워커를 멈추지 않고 기다리는 상한(#12). 0이면 바로 usage_limit로
+                          # 멈춘다(usage_limit_wait). loop.env·환경변수로 바꾼다
 SESSION_LOG_FRESH_SEC=30  # idle로 보여도 Claude Code 세션 기록(*.jsonl)이 이 안에 갱신됐으면 아직 일하는 중 — strike를 세지 않는다(session_active_recently)
 PROMPT_STALL_SEC=300      # 권한 확인 창 문구(PERMISSION_PROMPT_REGEX)가 든 화면이 이만큼 글자 그대로면 idle 신호가 없어도 확인 창에 멈춘 워커로 보고
                           # worker_no_pr로 멈춘다(screen_check). 화면이 바뀌면 다시 센다. 2026-10 실측(#3, tmux): idle 신호가 비어 27분을 조용히 기다렸다
@@ -392,6 +401,7 @@ fi
 [[ "$IDLE_STRIKES" =~ ^[1-9][0-9]*$ ]] || { echo "IDLE_STRIKES must be a positive integer (got '${IDLE_STRIKES}')" >&2; exit 2; }
 [[ "$IDLE_RECHECK_SEC" =~ ^[1-9][0-9]*$ ]] || { echo "IDLE_RECHECK_SEC must be a positive integer (got '${IDLE_RECHECK_SEC}')" >&2; exit 2; }
 [[ "$BACKGROUND_WAIT_SEC" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "BACKGROUND_WAIT_SEC must be 0 or a positive integer (got '${BACKGROUND_WAIT_SEC}')" >&2; exit 2; }
+[[ "$USAGE_LIMIT_WAIT_SEC" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "USAGE_LIMIT_WAIT_SEC must be 0 or a positive integer (got '${USAGE_LIMIT_WAIT_SEC}')" >&2; exit 2; }
 [[ "$POST_MERGE_EVERY" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "POST_MERGE_EVERY must be 0 or a positive integer (got '${POST_MERGE_EVERY}')" >&2; exit 2; }
 # 병합 뒤 검증은 시작할 때마다 검증 워크트리를 기본 브랜치 끝으로 되돌리고 추적 안 된·무시된 파일을 지운다(pm_clean). 그 자리가 메인 체크아웃
 # (또는 루프를 띄운 체크아웃)이면 사람의 작업 파일이 지워지므로 시작하지 않는다 — 실제 경로로 비교한다(상대 경로·심볼릭 링크로 줘도)
@@ -470,8 +480,9 @@ REPO_URL=""; STOP_ISSUE=""; STOP_REPORTED=0; LOCK_HELD=0; BG_PID=""
 # STOP_RECORD: 이번 멈춤에 이미 쓴 멈춤 기록(무인 수습이 쓴 것) — stop_report가 같은 멈춤을 두 번 기록하지 않게
 STOP_KIND=""; STOP_RECORD=""
 fmt_epoch() { date -r "$1" '+%H:%M:%S' 2>/dev/null || date -d "@$1" '+%H:%M:%S'; }   # macOS / Linux
+fmt_dur() { local s="$1"; if [[ $s -ge 3600 ]]; then printf '%dh' $(( s / 3600 )); [[ $(( s % 3600 / 60 )) -eq 0 ]] || printf ' %dm' $(( s % 3600 / 60 )); elif [[ $s -ge 60 ]]; then printf '%dm' $(( s / 60 )); else printf '%ds' "$s"; fi; }   # 초 → "3h", "1h 25m", "59m", "30s"
 
-# notify 제목 본문 [종류 [꼬리]] — 종류 start | done | flaky | triage | resumed | stop | interrupt | finish(Slack 아이콘·멘션),
+# notify 제목 본문 [종류 [꼬리]] — 종류 start | done | flaky | triage | resumed | wait | stop | interrupt | finish(Slack 아이콘·멘션),
 # 꼬리는 Slack에만 코드 블록으로 붙는다
 notify() {
   if command -v osascript >/dev/null 2>&1; then
@@ -494,7 +505,7 @@ slack_post() {
     def esc: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
     def link: if $url == "" then . else gsub("#(?<n>[0-9]+)"; "<\($url)/issues/\(.n)|#\(.n)>") end;
     ({start: ":arrow_forward:", done: ":white_check_mark:", flaky: ":warning:", triage: ":hammer_and_wrench:", resumed: ":recycle:",
-      stop: ":octagonal_sign:", interrupt: ":octagonal_sign:"}[$kind] // ":checkered_flag:") as $icon
+      wait: ":hourglass_flowing_sand:", stop: ":octagonal_sign:", interrupt: ":octagonal_sign:"}[$kind] // ":checkered_flag:") as $icon
     | {text: ("\($icon) *\($title | esc)* · \($repo | esc) · \($host | esc)\n"
         + (if $kind == "stop" and $mention != "" then "\($mention) " else "" end)
         + ($body | esc | link)
@@ -1709,11 +1720,12 @@ session_active_recently() {
 # ----- 화면 분류 -----
 # 세 대기(wait_for_pr·repair·wait_for_verdict)가 strike를 세기 직전 — session_active_recently 가드 뒤(일하는 중이면 분류할 필요가 없다) — 와
 # 백엔드 idle 대기가 타임아웃으로 돌아온 바퀴마다 워커 화면 끝 25줄(terminal_tail)을 본다. 두 가지를 가른다:
-#   usage_limit        사용량 한도 문구(USAGE_LIMIT_REGEX, 대소문자 무시). idle이면 strike 없이 바로 멈춘다. 무인 수습은 띄우지 않는다 — 수습
+#   usage_limit        사용량 한도 문구(USAGE_LIMIT_REGEX, 대소문자 무시). idle이면 strike를 세지 않는다. 워커(PR·수리 대기)면 한도가 풀리기를
+#                      USAGE_LIMIT_WAIT_SEC까지 기다리고(usage_limit_wait), 넘기거나 수습 세션이면 멈춘다. 무인 수습은 띄우지 않는다 — 수습
 #                      세션도 같은 한도에 걸린다(2026-10 실측 rental-portal #262: 한도 문구를 일반 idle로 보고 strike 셋 뒤 worker_no_pr로 멈춰 수습
 #                      세션까지 헛돌았다. 2026-11에 Claude Code 문구가 바뀌어 같은 일이 다시 났다 — #52).
-#                      사람이 터미널에서 잇거나, 한도가 풀린 뒤 루프를 다시 돌려 새 워커로 시작한다. Claude Code는 재설정 시각에 워커를 스스로 이어 가
-#                      루프 밖에서 PR을 열 수 있다(#52 실측) — 루프는 열린 PR을 이어받지 않으므로 멈춤 사유가 다시 돌리기 전에 그 PR을 보라고 적는다
+#                      Claude Code는 재설정 시각에 워커를 스스로 이어 간다(#52 실측 — 루프는 이미 멈춘 뒤라 PR을 루프 밖에서 열었다). 그래서 기다린다(#12).
+#                      멈춘 뒤에도 워커가 이어 가 루프 밖에서 PR을 열 수 있다 — 루프는 열린 PR을 이어받지 않으므로 멈춤 사유가 다시 돌리기 전에 그 PR을 보라고 적는다
 #   permission_prompt  권한 확인 창 문구(PERMISSION_PROMPT_REGEX). 그 문구가 든 화면이 PROMPT_STALL_SEC 동안 글자 그대로(체크섬)면 idle 신호와 무관하게
 #                      확인 창에 멈춘 워커로 보고 worker_no_pr(진단만 하는 수습)로 멈춘다. idle 신호가 살아 있어 strike가 먼저 차면 전과 같은 경로다.
 #                      idle 신호가 빈 값으로 이어지는 백엔드 상태(#2)에서도 닿는 경로다 — 2026-10 실측(#3, tmux)에서 bypass 모드의 워커(서브에이전트의
@@ -1780,15 +1792,62 @@ prompt_stalled() {
   [[ $(( now - PROMPT_AT )) -ge $PROMPT_STALL_SEC ]]
 }
 
+# 사용량 한도를 기다린 초(#12) — 티켓마다 LIMIT_WAIT_FILE에 한 번에 한 줄씩 쓰고 더한다. 대기 함수(wait_for_pr)는 서브셸(bg_wait)에서 돌아
+# 변수로는 부모에 남지 않는다(idle_fp_count와 같은 까닭). run_ticket은 이 값만큼 티켓 마감을 밀고(ticket_deadline), phase는 단계 합에서 뺀다
+limit_wait_add() { [[ -z "${LIMIT_WAIT_FILE:-}" ]] || echo "$1" >> "$LIMIT_WAIT_FILE"; }
+limit_wait_sec() { if [[ -n "${LIMIT_WAIT_FILE:-}" && -s "$LIMIT_WAIT_FILE" ]]; then awk '{ s += $1 } END { print s + 0 }' "$LIMIT_WAIT_FILE"; else echo 0; fi; }
+
+# 사용량 한도 대기(#12) — screen_check가 idle 워커의 화면에서 한도 문구를 찾았을 때 부른다. $1 티켓, $2 터미널, $3 맞은 줄(로그·알림용),
+# $4 pr이면 기다리는 동안 그 티켓의 PR이 열리는지도 본다(wait_for_pr — 수리 대기는 PR이 이미 있다). 시작할 때 로그·알림 한 줄 뒤 대기 간격
+# (idle_wait_ms — PROGRESS_SEC, 0이면 10분)마다 다시 본다: PR이 열렸거나, 세션 기록이 갱신됐거나(session_active_recently — 한도 문구가 아직
+# 화면 끝에 남아 있어도), 한도 문구가 화면 끝 25줄에서 사라졌으면 이어 간 것이다 — 한 줄 남기고 0. USAGE_LIMIT_WAIT_SEC을 넘기면 1.
+# 상한은 티켓 전체에 한 번이다(앞서 기다린 limit_wait_sec까지 센다) — 이어 감 신호가 거짓이면(한도 줄이 잠깐 화면 끝 밖으로 밀림 등) 다음
+# idle에서 대기가 다시 시작되는데, 대기마다 상한과 마감 밀기를 처음부터 주면 티켓이 끝없이 머문다. 다 썼으면 기다리지 않고 1.
+# 화면의 재설정 시각은 읽지 않는다 — 문구 형식에 기대지 않고, 재설정이 상한보다 멀어도 상한까지 기다린다(2026-11-07 사용자 결정).
+# 기다린 초는 LIMIT_WAITED에 두고 limit_wait_add로 더한다. 터미널을 읽지 못하면 한도 문구가 없는 것으로 보여 이어 간다 — 대기 함수의
+# 다음 바퀴가 터미널 끊김으로 멈춘다
+LIMIT_WAITED=0
+usage_limit_wait() {
+  local n="$1" handle="$2" line="$3" probe="${4:-}" since step why="" left
+  since="$(date +%s)"; step=$(( $(idle_wait_ms) / 1000 )); [[ $step -ge 1 ]] || step=1
+  LIMIT_WAITED=0; left=$(( USAGE_LIMIT_WAIT_SEC - $(limit_wait_sec) ))
+  [[ $left -gt 0 ]] || return 1
+  log warn "#${n}: worker hit the usage limit (${line}) — waiting up to $(fmt_dur "$left") for it to resume"
+  notify "Ticket loop waiting — usage limit" "#${n}: worker hit the usage limit (${line}) — waiting up to $(fmt_dur "$left") for it to resume" wait
+  while :; do
+    bg_wait sleep "$step"   # 수리 대기는 메인 셸에서 돈다 — 신호에 바로 깨도록
+    LIMIT_WAITED=$(( $(date +%s) - since ))
+    if [[ "$probe" == pr && -n "$(open_pr_for "${n}")" ]]; then why="a PR opened"
+    elif session_active_recently "${WT_PATH:-}"; then why="the session log was written ${SESSION_LOG_AGE}s ago"
+    else
+      screen_kind "$handle" >/dev/null
+      [[ "$SCREEN_KIND" == usage_limit ]] || why="the limit message left the screen"
+    fi
+    if [[ -n "$why" ]]; then
+      limit_wait_add "$LIMIT_WAITED"
+      log ok "#${n}: the worker resumed after $(fmt_dur "$LIMIT_WAITED") of the usage-limit wait (${why}) — back to the usual wait"
+      return 0
+    fi
+    if [[ $LIMIT_WAITED -ge $left ]]; then limit_wait_add "$LIMIT_WAITED"; return 1; fi
+  done
+}
+
 # 대기 한 바퀴의 화면 확인 — $1 터미널, $2 사유의 주어(worker | triage session), $3 idle 판정이면 1(세션 기록 가드 뒤에서만 부른다), 타임아웃으로
-# 돌아온 바퀴면 0. 멈출 일이면 wait_stop을 채우고 0을 돌려준다(대기 함수는 "멈춤"으로 돌아간다). 아니면 1 — 대기 함수는 전처럼 간다
+# 돌아온 바퀴면 0, $4 티켓 — 워커 대기(wait_for_pr·repair)만 넘긴다. 넘기면 사용량 한도에서 멈추지 않고 기다린다(usage_limit_wait, $5는 그
+# 함수의 $4). 멈출 일이면 wait_stop을 채우고 0을 돌려준다(대기 함수는 "멈춤"으로 돌아간다). 한도를 기다렸고 워커가 이어 갔으면 2 — 대기
+# 함수는 기다린 초(LIMIT_WAITED)만큼 마감을 밀고 strike를 처음부터 센다. 아니면 1 — 대기 함수는 전처럼 간다
 screen_check() {
-  local handle="$1" who="$2" idle="${3:-0}"
+  local handle="$1" who="$2" idle="${3:-0}" n="${4:-}" probe="${5:-}" line
   screen_kind "$handle" >/dev/null
   case "$SCREEN_KIND" in
     usage_limit)
       [[ $idle -eq 1 ]] || return 1   # 한도는 idle로 확인된 화면에서만 — 일하는 워커의 화면에 그 낱말이 지나갈 수 있다
-      wait_stop usage_limit "${who} hit the usage limit: ${SCREEN_LINE}${SCREEN_RESET:+ — ${SCREEN_RESET}}"; return 0 ;;
+      line="${SCREEN_LINE}${SCREEN_RESET:+ — ${SCREEN_RESET}}"
+      if [[ -n "$n" && $USAGE_LIMIT_WAIT_SEC -gt 0 ]]; then
+        ! usage_limit_wait "$n" "$handle" "$line" "$probe" || return 2
+        wait_stop usage_limit "${who} hit the usage limit: ${line} (waited $(fmt_dur "$(limit_wait_sec)"))"; return 0   # 이 티켓에서 기다린 시간 전부
+      fi
+      wait_stop usage_limit "${who} hit the usage limit: ${line}"; return 0 ;;
     permission_prompt)
       prompt_stalled "$SCREEN_SUM" || return 1
       wait_stop worker_no_pr "${who} is waiting at a confirmation prompt: ${SCREEN_LINE} (screen unchanged for $(( $(date +%s) - PROMPT_AT ))s)"; return 0 ;;
@@ -1859,7 +1918,7 @@ pr_settle() {
 # idle 오판(idle_fp_add)은 PR 없이 센 idle 뒤에 워커가 다시 일한 것, 그리고 idle을 잡은 뒤 열린 PR이다. 0.9.1까지는 "idle 뒤 다시 보니
 # PR이 열려 있음"을 다 셌는데, 대개 일을 마친 워커였다(PR을 연 뒤 idle) — 폴링 순서의 부산물이지 오판이 아니다
 wait_for_pr() {
-  local n="$1" handle="$2" deadline="$3" strikes=0 pending=0 pr started idle idle_at created last_screen="" screen wait_ms active_said=0
+  local n="$1" handle="$2" deadline="$3" strikes=0 pending=0 pr started idle idle_at created last_screen="" screen wait_ms active_said=0 sc
   reach_reset "$handle"
   started="$(date +%s)"; wait_ms="$(idle_wait_ms)"; PROMPT_SUM=""; PROMPT_AT=0; background_reset
   while :; do
@@ -1897,8 +1956,14 @@ wait_for_pr() {
         sleep "$IDLE_RECHECK_SEC"; continue
       fi
       active_said=0
-      # 화면 분류(screen_check): 사용량 한도면 strike 없이 바로, 확인 창에 PROMPT_STALL_SEC 머물렀으면 worker_no_pr로 — 둘 다 PR 없이 멈춤(1)
-      ! screen_check "${handle}" worker 1 || return 1
+      # 화면 분류(screen_check): 사용량 한도면 strike 없이 USAGE_LIMIT_WAIT_SEC까지 기다리고(넘기면 멈춤), 확인 창에 PROMPT_STALL_SEC
+      # 머물렀으면 worker_no_pr로 — 멈추면 PR 없이 멈춤(1)
+      sc=0; screen_check "${handle}" worker 1 "${n}" pr || sc=$?
+      [[ $sc -ne 0 ]] || return 1
+      if [[ $sc -eq 2 ]]; then   # 한도가 풀려 워커가 이어 갔다(#12) — 기다린 만큼 마감을 밀고 처음부터 센다. 한도 idle은 오판이 아니다
+        deadline=$(( deadline + LIMIT_WAITED )); pending=0; strikes=0; last_screen=""; PROMPT_SUM=""; background_reset
+        continue
+      fi
       # 백그라운드 셸을 기다리며 턴을 끝낸 워커 — 세션 기록이 방금 갱신된 경우와 같은 처리(오판으로 세고 strike는 세지 않는다)
       if background_waiting "${n}"; then
         idle_fp_add $((pending + 1)); pending=0; strikes=0
@@ -1924,7 +1989,7 @@ wait_for_pr() {
 #     수리 프롬프트 뒤 새 커밋이 push됐고 head가 REPAIR_SETTLE_SEC 동안 그대로이며 워크트리에 커밋 안 된 변경이 없으면 끝난 것으로 본다.
 #     0.9.1까지는 티켓 제한 시간까지 기다렸다
 repair() {
-  local handle="$1" text="$2" deadline="$3" pr="${4:-}" idle wait_ms before="" head="" seen="" seen_at=0 strikes=0 last_screen="" screen active_said=0
+  local handle="$1" text="$2" deadline="$3" pr="${4:-}" idle wait_ms before="" head="" seen="" seen_at=0 strikes=0 last_screen="" screen active_said=0 sc
   reach_reset "$handle"
   wait_ms="$(idle_wait_ms)"; PROMPT_SUM=""; PROMPT_AT=0; background_reset
   [[ -z "$pr" ]] || before="$(pr_head_sha "$pr" 2>/dev/null || true)"
@@ -1944,7 +2009,12 @@ repair() {
         strikes=0; active_said=1; background_reset
       else
         active_said=0
-        ! screen_check "${handle}" worker 1 || return 0   # 사용량 한도·확인 창 — 호출부(screen_stop_check)가 종류대로 멈춘다
+        sc=0; screen_check "${handle}" worker 1 "${CUR_N}" || sc=$?
+        [[ $sc -ne 0 ]] || return 0   # 사용량 한도(상한을 넘김)·확인 창 — 호출부(screen_stop_check)가 종류대로 멈춘다
+        if [[ $sc -eq 2 ]]; then   # 한도가 풀려 워커가 이어 갔다(#12) — 기다린 만큼 마감을 밀고 처음부터 센다(wait_for_pr와 같은 규칙)
+          deadline=$(( deadline + LIMIT_WAITED )); strikes=0; last_screen=""; PROMPT_SUM=""; background_reset
+          continue
+        fi
         if background_waiting "$CUR_N"; then   # 백그라운드 셸을 기다린다 — strike를 세지 않는다(wait_for_pr와 같은 규칙)
           strikes=0
         else
@@ -2740,20 +2810,22 @@ CUR_AGENT_PATHS=""   # 이 티켓의 에이전트 작업 폴더(워커·무인 �
 # CI(첫 회는 PR이 열린 때부터 — CI는 그때 돈다 — 수리 뒤에는 루프가 다시 보기 시작한 때부터 결과까지), 병합 뒤 검증(명령이 도는 동안,
 # 재실행 포함). 나머지(워크트리 준비, PR을 알아채기, 병합·정리, 포트 대기, 무인 수습)는 세지 않는다 — 리포트가 경과 시간에서 뺀 나머지로
 # 보인다. 0.9.7까지는 경과 시간 하나와 마지막 CI 회차만 남아, 몇 분이 구현이고 몇 분이 CI·통합 테스트인지 리포트에서 알 수 없었다.
-# 단계는 메인 셸에서만 바꾼다(bg_wait 서브셸 안에서 바꾸면 부모에 남지 않는다). 멈추면 record_ticket이 열린 단계를 그 시각에 닫는다
-PH_NAME=""; PH_AT=0; PH_IMPL=0; PH_REPAIR=0; PH_CI=0; PH_POST=0
+# 단계는 메인 셸에서만 바꾼다(bg_wait 서브셸 안에서 바꾸면 부모에 남지 않는다). 멈추면 record_ticket이 열린 단계를 그 시각에 닫는다.
+# 사용량 한도를 기다린 시간(#12 — limit_wait_sec)은 그 동안 열려 있던 단계(구현·수리)에서 뺀다 — 리포트에서는 "나머지"로 보인다
+PH_NAME=""; PH_AT=0; PH_IMPL=0; PH_REPAIR=0; PH_CI=0; PH_POST=0; PH_WAITED=0
 phase() {   # $1 새 단계(impl|repair|ci|post, 빈 값이면 세지 않음), $2 바뀐 시각(생략하면 지금 — 지금 단계가 시작된 때보다 이르면 그때)
-  local at="${2:-}" d
+  local at="${2:-}" d w dw
   [[ -n "$at" ]] || at="$(date +%s)"
   [[ "$at" -ge "${PH_AT:-0}" ]] || at="$PH_AT"
-  d=$(( at - ${PH_AT:-0} ))
+  w="$(limit_wait_sec)"; dw=$(( w - ${PH_WAITED:-0} )); [[ $dw -ge 0 ]] || dw=0   # 티켓 기록 파일을 지운 뒤(루프 끝 검증)에는 0으로 돌아간다
+  d=$(( at - ${PH_AT:-0} - dw )); [[ $d -ge 0 ]] || d=0
   case "${PH_NAME:-}" in
     impl) PH_IMPL=$(( ${PH_IMPL:-0} + d )) ;;
     repair) PH_REPAIR=$(( ${PH_REPAIR:-0} + d )) ;;
     ci) PH_CI=$(( ${PH_CI:-0} + d )) ;;
     post) PH_POST=$(( ${PH_POST:-0} + d )) ;;
   esac
-  PH_NAME="$1"; PH_AT="$at"
+  PH_NAME="$1"; PH_AT="$at"; PH_WAITED="$w"
 }
 
 # 워커 터미널의 에이전트 상태줄·배너에서 모델 이름을 뽑는다(Claude Code: "[Opus 5.5 | Max]", Codex: 기동 블록의 "model: gpt-5.1-codex"). 못 찾으면 빈 값.
@@ -2886,7 +2958,7 @@ record_ticket() {
     --arg pmwhy "${POST_MERGE_WHY:-}" --arg pmspec "${POST_MERGE_SPEC_COMPLETE:-}" \
     --arg triage "${TRIAGE_RESULT:-}" --arg log "${LOG_FILE#"$ROOT"/}" \
     --argjson impl "${PH_IMPL:-0}" --argjson repair "${PH_REPAIR:-0}" --argjson ciwait "${PH_CI:-0}" --argjson postsec "${PH_POST:-0}" \
-    --arg tokens "$tokens" '
+    --arg tokens "$tokens" --argjson limitwait "$(limit_wait_sec)" '
     {spec: $spec, issue: $issue, title: $title, result: $result, started: $started, finished: $finished, wall_sec: $wall,
      impl_sec: $impl, repair_sec: $repair, ci_wait_sec: $ciwait, post_merge_sec: $postsec,
      repairs: $repairs, idle_false_positives: $idle, agent: $agent, log: $log}
@@ -2899,6 +2971,7 @@ record_ticket() {
     + (if $pmwhy != "" then {post_merge_why: $pmwhy} else {} end)
     + (if $pmspec != "" then {post_merge_spec_complete: ($pmspec | split(" ") | map(select(. != "") | tonumber))} else {} end)
     + (if $tokens != "" then {tokens: ($tokens | fromjson)} else {} end)
+    + (if $limitwait > 0 then {usage_limit_wait_sec: $limitwait} else {} end)
     + (if $model != "" then {model: $model} else {} end)' >> "$file" 2>/dev/null \
     || log warn "#${CUR_N}: failed to write the ticket record (${file})"
 }
@@ -3034,6 +3107,7 @@ def noneonly($none): (sub("^[-*][ \t]+"; "") | sub("\\.+$"; "") | gsub("^\\s+|\\
             (if .rec.post_merge and (.rec.result != "stopped" or .rec.post_merge != "skipped") then @html "post-merge check \(.rec.post_merge | post | gsub(" in [0-9]+s"; ""))\(.rec | pmenv)" else empty end),
             (if .status == "merged-after-stop" then "merged outside the loop \(.stop_gap | dur) after the stop" else empty end),
             (if .rec.triage then @html "triage \(.rec.triage)" else empty end),
+            (if (.rec.usage_limit_wait_sec // 0) > 0 then "waited \(.rec.usage_limit_wait_sec | dur) for the usage limit" else empty end),
             (if .attempts > 1 then "\(.attempts) attempts" else empty end)] | join(" · ")) + "</div>" else "" end)
       + "</td>"
       + (.t as $t | .rec as $r
@@ -3057,7 +3131,7 @@ def noneonly($none): (sub("^[-*][ \t]+"; "") | sub("\\.+$"; "") | gsub("^\\s+|\\
           + "<div class=\"muted small\">out \(.tk.output // 0 | tok)<br>new in \((.tk.input // 0) + (.tk.cache_write // 0) | tok)<br>cached \(.tk.cache_read // 0 | tok)</div>" end) + "</td>"
       + @html "<td class=\"nw\">\(.model)</td>"
       + "<td class=\"nw\">" + (if .status == "merged-after-stop" or .rec == null and .pr.mergedAt then (.pr.mergedAt | when) elif .rec then (.rec.finished | when) else "—" end | sub(" "; "<br>")) + "</td></tr>") | join("\n"))
-  + "</tbody></table></div><footer>Elapsed is wall-clock time from when the loop created the worktree to when merge and cleanup finished. The bar under it splits that time by the three columns before it: Implementation runs from the agent's start to the PR, plus the worker's repair rounds; CI runs from the PR to the CI result (after a repair, from when the loop looked again), over every round; Post-merge check is the time its command ran, retry and bisect included; when one check covers several merged tickets (POST_MERGE_EVERY, default 4), its time is on the ticket after which it ran and the tickets before it say \"post-merge check deferred\". The grey rest (\"other\") is worktree setup, noticing the PR, merge, cleanup, port waits and triage. Records from before kit 0.9.8 have no phase times, so they are estimated: Implementation is the PR's creation time minus the start, without repairs; CI is the last run only; Post-merge check is read from the result text. Tokens are the agent's usage from its Claude Code session logs, subagents and triage sessions included: out is output, new in is input not served from the prompt cache (cache writes included), cached is input served from it. Codex workers are not counted yet. Tickets with no loop record use PR created→merged time instead. For a ticket merged outside the loop after a stop, it is the loop's time until the stop, and Finished is the merge time.</footer></main></body></html>"
+  + "</tbody></table></div><footer>Elapsed is wall-clock time from when the loop created the worktree to when merge and cleanup finished. The bar under it splits that time by the three columns before it: Implementation runs from the agent's start to the PR, plus the worker's repair rounds; CI runs from the PR to the CI result (after a repair, from when the loop looked again), over every round; Post-merge check is the time its command ran, retry and bisect included; when one check covers several merged tickets (POST_MERGE_EVERY, default 4), its time is on the ticket after which it ran and the tickets before it say \"post-merge check deferred\". The grey rest (\"other\") is worktree setup, noticing the PR, merge, cleanup, port waits, usage-limit waits and triage. Records from before kit 0.9.8 have no phase times, so they are estimated: Implementation is the PR's creation time minus the start, without repairs; CI is the last run only; Post-merge check is read from the result text. Tokens are the agent's usage from its Claude Code session logs, subagents and triage sessions included: out is output, new in is input not served from the prompt cache (cache writes included), cached is input served from it. Codex workers are not counted yet. Tickets with no loop record use PR created→merged time instead. For a ticket merged outside the loop after a stop, it is the loop's time until the stop, and Finished is the merge time.</footer></main></body></html>"
 JQ
 
 # 리포트를 기본 브라우저로 연다 — 리포트는 사람이 보라고 만든 것이라 경로를 찾아 여는 한 단계를 줄인다. REPORT_OPEN=0이면 끔.
@@ -3256,17 +3330,22 @@ sweep_merged_stops() {
 
 # ---------- 티켓 하나 ----------
 
+# 티켓 마감 — 시작 + TICKET_TIMEOUT_SEC + 사용량 한도를 기다린 초(#12). 대기마다 지금 값을 넘긴다(대기 안에서 기다린 만큼은 대기 함수가 민다)
+ticket_deadline() { echo $(( CUR_STARTED + TICKET_TIMEOUT_SEC + $(limit_wait_sec) )); }
+limit_wait_note() { local w; w="$(limit_wait_sec)"; [[ $w -eq 0 ]] || printf ' + %s waiting for the usage limit' "$(fmt_dur "$w")"; }   # 타임아웃 사유용
+
 run_ticket() {
   local n="$1" title="$2"
-  local deadline=$(( $(date +%s) + TICKET_TIMEOUT_SEC )) started_at ci_sec=0 ci_started
+  local started_at ci_sec=0 ci_started
   started_at="$(date +%s)"
   IDLE_FP_FILE="$(mktemp "${TMPDIR:-/tmp}/ticket-loop-idle-${n}.XXXXXX")"   # idle 오판 한 번에 한 줄(idle_fp_count)
+  LIMIT_WAIT_FILE="$(mktemp "${TMPDIR:-/tmp}/ticket-loop-limit-${n}.XXXXXX")"   # 사용량 한도를 기다린 초 한 번에 한 줄(limit_wait_sec)
   # 병합 뒤 검증 결과는 병합한 뒤에야 정한다 — 0.9.6까지는 "skipped"로 시작해, 병합 전에 멈춘 티켓의 기록이 "검증을 건너뜀"으로 남았다
   POST_MERGE_RESULT=""; POST_MERGE_LOG=""; POST_MERGE_RETRY_LOG=""; POST_MERGE_WHY=""; POST_MERGE_SPEC_COMPLETE=""
   log title "=== #${n} ${title} ==="
   CUR_N="$n"; CUR_TITLE="$title"; CUR_STARTED="$started_at"; CUR_STARTED_ISO="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"; STOP_ISSUE="$n"
   CUR_PR=""; CUR_MODEL=""; CUR_CI_SEC=""; CUR_PICKUP_SEC=""; CUR_ROUND=0; CUR_AGENT_PATHS=""
-  PH_NAME=""; PH_AT="$started_at"; PH_IMPL=0; PH_REPAIR=0; PH_CI=0; PH_POST=0
+  PH_NAME=""; PH_AT="$started_at"; PH_IMPL=0; PH_REPAIR=0; PH_CI=0; PH_POST=0; PH_WAITED=0
   STOP_KIND=""; STOP_RECORD=""; TRIAGE_RESULT=""
 
   git -C "$ROOT" fetch -q origin "$BASE_BRANCH"
@@ -3286,13 +3365,13 @@ run_ticket() {
   progress_reset "${wt_path}"
   prfile="$(mktemp "${TMPDIR:-/tmp}/ticket-loop-pr-${n}.XXXXXX")"
   wait_stop_reset   # 대기가 화면 분류로 멈추면 종류·사유가 여기로 온다(서브셸을 넘어)
-  bg_wait wait_for_pr "${n}" "${handle}" "$deadline" > "$prfile" || rc=$?   # 신호에 바로 깨도록(bg_wait)
+  bg_wait wait_for_pr "${n}" "${handle}" "$(ticket_deadline)" > "$prfile" || rc=$?   # 신호에 바로 깨도록(bg_wait)
   pr="$(cat "$prfile")"; rm -f "$prfile"
   if [[ $rc -ne 0 ]]; then
     phase ""   # 구현은 여기까지 — 무인 수습 시간은 세지 않는다
     log warn "#${n}: worker output tail ---"; terminal_tail "${handle}" | dim_lines || true
     backend_set_status "${wt}" todo "" "루프 중단: PR 없이 멈춤 — 확인 필요" || true
-    [[ $rc -ne 2 ]] || die "#${n}: ticket timed out (${TICKET_TIMEOUT_SEC}s)"
+    [[ $rc -ne 2 ]] || die "#${n}: ticket timed out (${TICKET_TIMEOUT_SEC}s$(limit_wait_note))"
     [[ $rc -ne 3 ]] || die "#${n}: cannot reach ${BACKEND_NAME} terminal ${handle}: $(terminal_lost_why "${handle}"). The worktree is still on disk. $(terminal_lost_note worker)"
     screen_stop_check "${n}"   # 사용량 한도(usage_limit — 수습 없음)·확인 창(worker_no_pr)에 멈춘 워커면 여기서 멈춘다. 아니면 전처럼 idle strike
     reason="#${n}: worker stopped without a PR (a question or a failure?). Check the ${BRANCH_PREFIX}${n} worktree in ${BACKEND_NAME}. $(terminal_lost_note worker)"
@@ -3324,7 +3403,7 @@ run_ticket() {
       fi
       round=$((round + 1)); CUR_ROUND=$round; log warn "#${n}: conflict → asking the worker to repair (${round})"
       phase repair
-      repair "${handle}" "PR #${pr} 이 ${BASE_BRANCH}과 충돌한다. \`git fetch origin && git merge origin/${BASE_BRANCH}\`으로 충돌을 해결하고 테스트·lint를 다시 돌린 뒤 같은 브랜치에 push해라. 질문하지 말고 끝까지 해라." "$deadline" "${pr}" \
+      repair "${handle}" "PR #${pr} 이 ${BASE_BRANCH}과 충돌한다. \`git fetch origin && git merge origin/${BASE_BRANCH}\`으로 충돌을 해결하고 테스트·lint를 다시 돌린 뒤 같은 브랜치에 push해라. 질문하지 말고 끝까지 해라." "$(ticket_deadline)" "${pr}" \
         || die "#${n}: timed out while repairing the conflict"
       phase ""
       screen_stop_check "${n}" " while repairing PR #${pr}"   # 수리 중 사용량 한도·확인 창이면 여기서 멈춘다
@@ -3352,7 +3431,7 @@ run_ticket() {
     round=$((round + 1)); CUR_ROUND=$round
     if [[ "${CI_NO_CHECKS:-0}" -eq 1 ]]; then log warn "#${n}: no CI checks were registered → asking the worker to diagnose (${round})"
     else log warn "#${n}: CI failed → asking the worker to repair (${round})"; fi
-    if ! repair_ci "${n}" "${pr}" "${handle}" "$deadline"; then
+    if ! repair_ci "${n}" "${pr}" "${handle}" "$(ticket_deadline)"; then
       reason="#${n}: no new commit was pushed after the repair, and CI still fails"
       STOP_KIND=ci_failed; triage ci_failed "$reason" && continue
       die "${reason}${TRIAGE_NOTE}"
@@ -3363,7 +3442,7 @@ run_ticket() {
 
   if [[ $NO_MERGE -eq 1 ]]; then
     log step "#${n}: --no-merge — merge PR #${pr} yourself. The worktree is kept (${wt})."
-    record_ticket "no-merge"; CUR_N=""; STOP_ISSUE=""; rm -f "$IDLE_FP_FILE"
+    record_ticket "no-merge"; CUR_N=""; STOP_ISSUE=""; rm -f "$IDLE_FP_FILE" "$LIMIT_WAIT_FILE"
     return 0
   fi
 
@@ -3418,7 +3497,7 @@ run_ticket() {
     reason="$PM_REASON"
   fi
   log ok "#${n} summary: wall-clock $(( ($(date +%s) - started_at) / 60 ))m, PR #${pr}${CUR_PICKUP_SEC:+ (picked up after ${CUR_PICKUP_SEC}s)}, CI $([[ $ci_sec -ge 0 ]] && echo "${ci_sec}s" || echo "none (path excluded from CI)"), repairs ${round}, idle false positives $(idle_fp_count), post-merge check ${POST_MERGE_RESULT}${TRIAGE_RESULT:+, triage ${TRIAGE_RESULT%%: *}}"
-  record_ticket "merged"; CUR_N=""; rm -f "$IDLE_FP_FILE"
+  record_ticket "merged"; CUR_N=""; rm -f "$IDLE_FP_FILE" "$LIMIT_WAIT_FILE"
   [[ $post_rc -eq 0 ]] || die "$reason"
   notify "Ticket done" "#${n} ${title} — PR #${pr}, $(( ($(date +%s) - started_at) / 60 ))m" done
   STOP_ISSUE=""

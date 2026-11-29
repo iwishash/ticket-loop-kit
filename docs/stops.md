@@ -13,6 +13,8 @@ A stop is reported once however the loop ends: a stop condition (no PR, timeout,
 
 **Stopped without a PR (`worker_no_pr`).** The loop stops when the worker is idle without a PR `IDLE_STRIKES` times in a row (default 3) or sits at a confirmation prompt. A worker that ended its turn to wait for a background shell (`1 shell still running` on its screen, `BACKGROUND_WAIT_REGEX`) is given `BACKGROUND_WAIT_SEC` (default 900 s) with the same screen before strikes count. Even after the stop the worker may keep running and open a PR outside the loop, and the loop does not take over an open PR. The reason says so: check for a PR before you rerun. `IDLE_STRIKES`, `IDLE_RECHECK_SEC` and `BACKGROUND_WAIT_SEC` change how long the loop waits (see [Running the loop](loop.md)).
 
+**Usage limit (`usage_limit`).** A worker that hits the agent's usage limit is not a stop at first: Claude Code resumes it when the limit resets, so the loop notifies once (`Ticket loop waiting — usage limit`) and waits up to `USAGE_LIMIT_WAIT_SEC` (default 3 h) for the worker to go on. Only past that does it stop as `usage_limit`, with `(waited 3h)` in the reason and no triage session. The time waited does not count against the ticket timeout. `USAGE_LIMIT_WAIT_SEC=0` stops at once. A triage session that hits the limit stops at once too.
+
 Slack setup (once per computer):
 
 1. <https://api.slack.com/apps> → **Create New App** → **Blank app** (formerly From scratch) → a name (e.g. `ticket-loop`) and the workspace.
