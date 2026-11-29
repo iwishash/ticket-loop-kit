@@ -146,6 +146,11 @@ set -euo pipefail
 #   BACKGROUND_WAIT_SEC  백그라운드 셸을 기다리며 턴을 끝낸 워커(화면에 BACKGROUND_WAIT_REGEX)를 strike 없이 기다리는 상한 (기본 900초). 같은 화면이
 #                       이 시간을 넘기면 strike를 센다(개발 서버를 켜 둔 채 정말 멈춘 워커). 화면이 바뀌거나 워커가 다시 일하면 처음부터 잰다.
 #                       0이면 전처럼 바로 센다(#69)
+#   STALL_SEC           idle 신호 없이(cmux lifecycle 빈 값 등) PR·수리를 기다리는 동안 세션 기록(claude만)·워크트리(HEAD와 커밋 안 된 변경의 내용)·
+#                       화면이 모두 이만큼 그대로면 정체로 본다 (기본 1800초). 워커에게 한 번 알리고(진행이 없다, 백그라운드 작업의 출력을 확인하라),
+#                       알린 뒤에도 이만큼 그대로면 티켓 제한 시간을 기다리지 않고 worker_no_pr로 멈춘다. 워커가 반응하면 처음부터 잰다(정체 구간마다
+#                       알림 한 번). 사용량 한도·확인 창 화면은 그쪽 규칙이 맡는다. 백그라운드 검증을 30분 넘게 정상으로 기다리는 저장소는 늘린다.
+#                       0이면 끈다(#74)
 #   RECORDS_FILE        티켓별 기록 JSONL (기본 .ticket-loop/tickets.jsonl, 기계별 — 커밋하지 않는다). 상대 경로는 저장소 루트 기준
 #   REPORT_DIR          스펙 리포트 HTML 디렉터리 (기본 docs/loop-reports — 리포트는 사람이 PR로 커밋). 상대 경로는 저장소 루트 기준
 #   REPORT_OPEN         리포트를 쓴 뒤 브라우저로 여는지 (기본 1). 0이면 안 연다. SSH 세션·화면 없는 Linux에서는 값과 무관하게 안 연다
@@ -356,11 +361,14 @@ IDLE_STRIKES="${IDLE_STRIKES:-3}"            # PR 없이 연속 idle이면 멈�
 IDLE_RECHECK_SEC="${IDLE_RECHECK_SEC:-30}"   # idle을 잡은 뒤 다시 보기까지 쉬는 간격
 BACKGROUND_WAIT_SEC="${BACKGROUND_WAIT_SEC:-900}"   # 백그라운드 대기 문구(BACKGROUND_WAIT_REGEX)가 든 같은 화면의 idle을 strike 없이 기다리는 상한.
                           # 0이면 끔(background_waiting). 위 셋은 loop.env·환경변수로 바꾼다
+STALL_SEC="${STALL_SEC:-1800}"   # idle 신호 없이 세션 기록·워크트리·화면이 그대로인 워커를 정체로 보는 시간(#74). 0이면 끔(stall_check). loop.env·환경변수로 바꾼다
 USAGE_LIMIT_WAIT_SEC="${USAGE_LIMIT_WAIT_SEC:-10800}"   # 사용량 한도 문구가 든 idle 워커를 멈추지 않고 기다리는 상한(#12). 0이면 바로 usage_limit로
                           # 멈춘다(usage_limit_wait). loop.env·환경변수로 바꾼다
 SESSION_LOG_FRESH_SEC=30  # idle로 보여도 Claude Code 세션 기록(*.jsonl)이 이 안에 갱신됐으면 아직 일하는 중 — strike를 세지 않는다(session_active_recently)
 PROMPT_STALL_SEC=300      # 권한 확인 창 문구(PERMISSION_PROMPT_REGEX)가 든 화면이 이만큼 글자 그대로면 idle 신호가 없어도 확인 창에 멈춘 워커로 보고
                           # worker_no_pr로 멈춘다(screen_check). 화면이 바뀌면 다시 센다. 2026-10 실측(#3, tmux): idle 신호가 비어 27분을 조용히 기다렸다
+STALL_SETTLE_SEC=10       # 정체 알림을 보낸 뒤 진행 신호의 기준을 다시 잡기까지 쉬는 간격(stall_check) — 입력이 화면에 찍히고 세션 기록에 사용자 메시지가
+                          # 들어가는 동안. 길면 워커의 짧은 반응(출력을 보고 다시 기다림)까지 기준에 묻혀 반응한 워커를 멈춘다
 STARTUP_GRACE_SEC=120     # 기동 직후에는 프롬프트 처리 전에도 idle로 잡힌다
 AGENT_START_WAIT_SEC=90   # 에이전트 배너가 보이기까지 기다리는 상한(1회), 넘기면 한 번 다시 띄운다
 CI_APPEAR_TIMEOUT_SEC=900
@@ -417,6 +425,7 @@ fi
 [[ "$IDLE_STRIKES" =~ ^[1-9][0-9]*$ ]] || { echo "IDLE_STRIKES must be a positive integer (got '${IDLE_STRIKES}')" >&2; exit 2; }
 [[ "$IDLE_RECHECK_SEC" =~ ^[1-9][0-9]*$ ]] || { echo "IDLE_RECHECK_SEC must be a positive integer (got '${IDLE_RECHECK_SEC}')" >&2; exit 2; }
 [[ "$BACKGROUND_WAIT_SEC" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "BACKGROUND_WAIT_SEC must be 0 or a positive integer (got '${BACKGROUND_WAIT_SEC}')" >&2; exit 2; }
+[[ "$STALL_SEC" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "STALL_SEC must be 0 or a positive integer (got '${STALL_SEC}')" >&2; exit 2; }
 [[ "$USAGE_LIMIT_WAIT_SEC" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "USAGE_LIMIT_WAIT_SEC must be 0 or a positive integer (got '${USAGE_LIMIT_WAIT_SEC}')" >&2; exit 2; }
 [[ "$POST_MERGE_EVERY" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "POST_MERGE_EVERY must be 0 or a positive integer (got '${POST_MERGE_EVERY}')" >&2; exit 2; }
 [[ "$POST_MERGE_SKIP_SAME_TREE" =~ ^[01]$ ]] || { echo "POST_MERGE_SKIP_SAME_TREE must be 0 or 1 (got '${POST_MERGE_SKIP_SAME_TREE}')" >&2; exit 2; }
@@ -1723,18 +1732,24 @@ idle_fp_add() { local i; for (( i = 0; i < $1; i++ )); do echo >> "${IDLE_FP_FIL
 # rental-portal #266에서 strike 3회 중 앞의 2회는 워커가 도구를 7번 호출하던 중이었다. 진짜 idle은 기록이 갱신되지 않아 전처럼 센다
 # (백그라운드 verify를 기다리며 턴이 끝난 상태도 갱신되지 않는다 — 화면으로 가른다, background_waiting). 이 가드는 strike를 줄이기만 하고
 # 늘리지 않는다. mtime은 stat으로 읽는다(macOS -f %m,
-# Linux -c %Y). Codex는 세션 기록 형식이 달라 아직 보지 않는다
+# Linux -c %Y — session_log_newest). Codex는 세션 기록 형식이 달라 아직 보지 않는다
 session_active_recently() {
-  local dir newest fmt
+  local newest
   SESSION_LOG_AGE=""
-  [[ "${AGENT:-}" == claude && -n "${1:-}" ]] || return 1
-  dir="$(claude_project_dir "$1")"
-  [[ -d "$dir" ]] || return 1
-  if stat -f %m "$dir" >/dev/null 2>&1; then fmt=(-f %m); else fmt=(-c %Y); fi
-  newest="$(find "$dir" -type f -name '*.jsonl' -exec stat "${fmt[@]}" {} + 2>/dev/null | sort -n | tail -n 1)"
+  newest="$(session_log_newest "${1:-}")"
   [[ -n "$newest" ]] || return 1
   SESSION_LOG_AGE=$(( $(date +%s) - newest ))
   [[ "$SESSION_LOG_AGE" -le "$SESSION_LOG_FRESH_SEC" ]]
+}
+# $1 작업 폴더의 세션 기록(*.jsonl, subagents/ 포함) 가운데 가장 최근 것의 mtime(epoch). AGENT가 claude가 아니거나 폴더·파일이 없으면 빈 값.
+# session_active_recently와 정체 감지(stall_sig)가 쓴다
+session_log_newest() {
+  local dir fmt
+  [[ "${AGENT:-}" == claude && -n "${1:-}" ]] || return 0
+  dir="$(claude_project_dir "$1")"
+  [[ -d "$dir" ]] || return 0
+  if stat -f %m "$dir" >/dev/null 2>&1; then fmt=(-f %m); else fmt=(-c %Y); fi
+  { find "$dir" -type f -name '*.jsonl' -exec stat "${fmt[@]}" {} + 2>/dev/null || true; } | sort -n | tail -n 1
 }
 
 # ----- 화면 분류 -----
@@ -1900,18 +1915,75 @@ background_waiting() {
 # usage_limit로(수습 세션도 같은 한도에 걸린다 — 멈춤 기록은 stop_report가 manual로 쓴다), 확인 창은 전의 worker_no_pr처럼 진단만 하는 수습 뒤
 # 멈춘다. 분류가 없으면 0 — 호출부가 전처럼 간다(idle strike → worker_no_pr, 수리 끝 → head 비교)
 screen_stop_check() {
-  local n="$1" ctx="${2:-}" reason
+  local n="$1" ctx="${2:-}" reason hint
   wait_stop_read
   case "$WAIT_STOP_KIND" in
     usage_limit)
       STOP_KIND=usage_limit
       die "#${n}: ${WAIT_STOP_REASON}${ctx}. No triage (it would hit the same limit) — rerun the loop after the limit resets. The ${BRANCH_PREFIX}${n} worktree is kept in ${BACKEND_NAME}. The worker may resume on its own when the limit resets and open a PR outside the loop — check for one before you rerun (the loop does not take over an open PR)." ;;
     worker_no_pr)
-      reason="#${n}: ${WAIT_STOP_REASON}${ctx}. The loop does not answer prompts — check the ${BRANCH_PREFIX}${n} worktree in ${BACKEND_NAME}. $(terminal_lost_note worker)"
+      hint="does not answer prompts"
+      [[ "$WAIT_STOP_REASON" != "worker stalled "* ]] || hint="sends one nudge and does not stop the worker's background jobs"   # 정체(stall_check)
+      reason="#${n}: ${WAIT_STOP_REASON}${ctx}. The loop ${hint} — check the ${BRANCH_PREFIX}${n} worktree in ${BACKEND_NAME}. $(terminal_lost_note worker)"
       STOP_KIND=worker_no_pr
       triage worker_no_pr "$reason" || true   # 진단만 — 요약을 사유에 붙여 멈춘다
       die "${reason}${TRIAGE_NOTE}" ;;
   esac
+  return 0
+}
+
+# 정체 감지(#74) — 워커 대기(wait_for_pr·repair)의 idle 아님 가지에서, 백엔드 idle 대기가 idle 신호 없이 상한으로 돌아온 바퀴마다 screen_check 바로
+# 뒤에 부른다. idle 신호가 끝내 오지 않는 상태(cmux lifecycle 빈 값 + 화면 읽힘 — cmux_wait_idle은 "작업 중"으로 보고 기다린다)에서는 idle strike도,
+# 확인 창 체류(PROMPT_STALL_SEC)·수리 끝(REPAIR_SETTLE_SEC)도 닿지 않아 티켓 제한 시간까지 돌았다 — 2026-11 실측 rental-portal #976(키트 0.9.31,
+# cmux 0.65.2): 끝나지 않는 headless Chrome 스크립트를 백그라운드로 띄운 워커가 "2 shells still running"으로 턴을 끝낸 뒤 3시간 31분 동안 세션
+# 기록·워크트리·화면 어느 것도 바뀌지 않았고, 루프는 4시간 타임아웃으로 멈췄다(사람이 probe를 끄자 워커가 깨어나 PR까지 마쳤다).
+# 진행 신호는 셋이다(stall_sig): 세션 기록(claude만 — session_log_newest), 워크트리(HEAD와 커밋 안 된 변경의 내용 — 같은 파일만 고치는 워커도
+# 진행으로 읽힌다. 무시 파일은 빠진다), 화면 꼬리(idle strike와 같은 terminal_tail의 체크섬). 하나라도 바뀌면 진행이고 시계를 새로 잰다.
+# 마지막 변화 뒤 STALL_SEC가 지나면 워커에게 한 번 알린다(stall_prompt). 알림이 만든 변화(입력이 화면에 찍힘, 세션 기록의 사용자 메시지)는
+# 진행이 아니다 — 알린 뒤 STALL_SETTLE_SEC 쉬고 기준을 다시 잡는다. 그 뒤 바뀌면 정체 구간이 끝나고(다음 구간에 다시 한 번 알린다), 기준에서 그대로
+# STALL_SEC가 지나면 worker_no_pr로 멈춘다(wait_stop — screen_stop_check가 진단만 하는 수습 뒤 멈춘다). 루프는 워커의 백그라운드 작업을 끄지 않는다.
+# 기동 유예(STARTUP_GRACE_SEC) 안, 화면이 사용량 한도·확인 창(SCREEN_KIND — 그쪽 규칙이 맡는다)이면 판정하지 않고 시계를 비운다. 대기 함수가
+# 시작할 때와 한도 대기에서 돌아올 때 stall_reset. 정체를 기다린 시간도 티켓 제한 시간에 센다(마감을 밀지 않는다). STALL_SEC=0이면 끈다
+STALL_SIG=""; STALL_AT=0; STALL_NUDGED_AT=0; STALL_LAST=0; STALL_NUDGE_OK=1   # 기준 신호, 기준을 잡은 시각, 알린 시각(0 = 이 구간에 안 알림),
+                                                                             # 알리기 전 마지막 진행 시각, 알림이 받아들여졌는가
+stall_reset() { STALL_SIG=""; STALL_AT=0; STALL_NUDGED_AT=0; STALL_LAST=0; STALL_NUDGE_OK=1; }
+stall_worktree() {   # HEAD·변경 목록·변경 파일 내용의 체크섬(progress_dirty와 같은 무시 규칙). 워크트리가 없으면 빈 값
+  [[ -n "${PROG_WT:-}" && -d "$PROG_WT" ]] || return 0
+  { git -C "$PROG_WT" rev-parse HEAD 2>/dev/null || true
+    git -C "$PROG_WT" status --porcelain --untracked-files=all 2>/dev/null || true
+    progress_dirty | while IFS= read -r f; do [[ ! -f "$PROG_WT/$f" ]] || printf '%s\n' "$f"; done \
+      | { git -C "$PROG_WT" hash-object --stdin-paths 2>/dev/null || true; }
+  } | cksum | cut -d' ' -f1
+}
+stall_sig() { printf '%s|%s|%s' "$(session_log_newest "${WT_PATH:-}")" "$(stall_worktree)" "$(terminal_tail "$1" 2>/dev/null | cksum | cut -d' ' -f1)"; }
+stall_prompt() {   # $1 진행이 없던 초 — 한 줄(TUI에서는 줄바꿈이 곧 제출이다)
+  local m=$(( $1 / 60 )); [[ $m -ge 1 ]] || m=1
+  printf '%s' "진행이 ${m}분째 없다 — 세션 기록·워크트리·화면이 그대로다(ticket-loop.sh). 백그라운드 작업이 있으면 그 출력을 확인하고, 멈췄으면 끄고 다른 방법으로 확인해라. 그것도 할 수 없으면 확인하지 못한 것을 PR 본문에 적고 진행해라. 질문하지 말고 끝까지 해라."
+}
+# $1 티켓, $2 터미널, $3 대기를 시작한 시각. 멈출 일이면 wait_stop을 채우고 0, 아니면 1(알렸으면 기다린 뒤 1)
+stall_check() {
+  local n="$1" handle="$2" started="$3" now sig bg
+  [[ ${STALL_SEC:-0} -gt 0 ]] || return 1
+  now="$(date +%s)"
+  if [[ -n "$SCREEN_KIND" || $(( now - started )) -lt $STARTUP_GRACE_SEC ]]; then stall_reset; return 1; fi
+  sig="$(stall_sig "$handle")"
+  if [[ "$sig" != "$STALL_SIG" ]]; then
+    [[ $STALL_NUDGED_AT -eq 0 ]] || log "#${n}: progress after the nudge — the stall clock starts over"
+    STALL_SIG="$sig"; STALL_AT="$now"; STALL_NUDGED_AT=0; return 1
+  fi
+  [[ $(( now - STALL_AT )) -ge $STALL_SEC ]] || return 1
+  bg="${SCREEN_BACKGROUND:-}"
+  if [[ $STALL_NUDGED_AT -eq 0 ]]; then
+    log warn "#${n}: no progress for $(fmt_dur $(( now - STALL_AT )))${bg:+ (${bg})} — nudging worker"
+    # 거부되면(cmux paste --submit은 입력에 초안이 있으면 거부한다 — 사람이 치는 중) 다시 보내지 않고 알린 것으로 친다. 사유가 거부를 적는다
+    STALL_NUDGE_OK=1
+    backend_send "$handle" "$(stall_prompt $(( now - STALL_AT )))" || { STALL_NUDGE_OK=0; log warn "#${n}: the nudge was not accepted (terminal ${handle})"; }
+    STALL_LAST="$STALL_AT"; STALL_NUDGED_AT="$now"
+    sleep "$STALL_SETTLE_SEC"   # 알림이 화면·세션 기록에 남긴 것을 기준에 넣는다
+    STALL_SIG="$(stall_sig "$handle")"; STALL_AT="$(date +%s)"
+    return 1
+  fi
+  wait_stop worker_no_pr "worker stalled (no session/worktree/screen change for $(fmt_dur $(( now - STALL_AT ))), $([[ $STALL_NUDGE_OK -eq 1 ]] && echo nudged || echo nudge not accepted) at $(fmt_epoch "$STALL_NUDGED_AT"), last progress $(fmt_epoch "$STALL_LAST")${bg:+; ${bg}})"
   return 0
 }
 # ----- 화면 분류 끝 -----
@@ -1940,7 +2012,7 @@ pr_settle() {
 wait_for_pr() {
   local n="$1" handle="$2" deadline="$3" strikes=0 pending=0 pr started idle idle_at created last_screen="" screen wait_ms active_said=0 sc
   reach_reset "$handle"
-  started="$(date +%s)"; wait_ms="$(idle_wait_ms)"; PROMPT_SUM=""; PROMPT_AT=0; background_reset
+  started="$(date +%s)"; wait_ms="$(idle_wait_ms)"; PROMPT_SUM=""; PROMPT_AT=0; background_reset; stall_reset
   while :; do
     pr="$(open_pr_for "${n}")"
     if [[ -n "${pr}" ]]; then
@@ -1981,7 +2053,7 @@ wait_for_pr() {
       sc=0; screen_check "${handle}" worker 1 "${n}" pr || sc=$?
       [[ $sc -ne 0 ]] || return 1
       if [[ $sc -eq 2 ]]; then   # 한도가 풀려 워커가 이어 갔다(#12) — 기다린 만큼 마감을 밀고 처음부터 센다. 한도 idle은 오판이 아니다
-        deadline=$(( deadline + LIMIT_WAITED )); pending=0; strikes=0; last_screen=""; PROMPT_SUM=""; background_reset
+        deadline=$(( deadline + LIMIT_WAITED )); pending=0; strikes=0; last_screen=""; PROMPT_SUM=""; background_reset; stall_reset
         continue
       fi
       # 백그라운드 셸을 기다리며 턴을 끝낸 워커 — 세션 기록이 방금 갱신된 경우와 같은 처리(오판으로 세고 strike는 세지 않는다)
@@ -1996,6 +2068,7 @@ wait_for_pr() {
     else
       idle_fp_add "$pending"; pending=0; strikes=0; active_said=0; background_reset   # 워커가 계속 일한다 — 앞서 센 idle은 오판
       ! screen_check "${handle}" worker 0 || return 1   # idle 신호가 없어도 확인 창에 멈춘 워커는 여기서 잡는다(타임아웃으로 돌아온 바퀴)
+      ! stall_check "${n}" "${handle}" "$started" || return 1   # 세 신호가 STALL_SEC 그대로면 한 번 알리고, 그 뒤에도 그대로면 멈춘다(#74)
     fi
   done
 }
@@ -2009,9 +2082,9 @@ wait_for_pr() {
 #     수리 프롬프트 뒤 새 커밋이 push됐고 head가 REPAIR_SETTLE_SEC 동안 그대로이며 워크트리에 커밋 안 된 변경이 없으면 끝난 것으로 본다.
 #     0.9.1까지는 티켓 제한 시간까지 기다렸다
 repair() {
-  local handle="$1" text="$2" deadline="$3" pr="${4:-}" idle wait_ms before="" head="" seen="" seen_at=0 strikes=0 last_screen="" screen active_said=0 sc
+  local handle="$1" text="$2" deadline="$3" pr="${4:-}" idle wait_ms before="" head="" seen="" seen_at=0 strikes=0 last_screen="" screen active_said=0 sc started
   reach_reset "$handle"
-  wait_ms="$(idle_wait_ms)"; PROMPT_SUM=""; PROMPT_AT=0; background_reset
+  started="$(date +%s)"; wait_ms="$(idle_wait_ms)"; PROMPT_SUM=""; PROMPT_AT=0; background_reset; stall_reset
   [[ -z "$pr" ]] || before="$(pr_head_sha "$pr" 2>/dev/null || true)"
   send_prompt "${handle}" "$text"
   while :; do
@@ -2032,7 +2105,7 @@ repair() {
         sc=0; screen_check "${handle}" worker 1 "${CUR_N}" || sc=$?
         [[ $sc -ne 0 ]] || return 0   # 사용량 한도(상한을 넘김)·확인 창 — 호출부(screen_stop_check)가 종류대로 멈춘다
         if [[ $sc -eq 2 ]]; then   # 한도가 풀려 워커가 이어 갔다(#12) — 기다린 만큼 마감을 밀고 처음부터 센다(wait_for_pr와 같은 규칙)
-          deadline=$(( deadline + LIMIT_WAITED )); strikes=0; last_screen=""; PROMPT_SUM=""; background_reset
+          deadline=$(( deadline + LIMIT_WAITED )); strikes=0; last_screen=""; PROMPT_SUM=""; background_reset; stall_reset
           continue
         fi
         if background_waiting "$CUR_N"; then   # 백그라운드 셸을 기다린다 — strike를 세지 않는다(wait_for_pr와 같은 규칙)
@@ -2047,6 +2120,10 @@ repair() {
     else
       strikes=0; active_said=0; background_reset   # 워커가 다시 일한다
       ! screen_check "${handle}" worker 0 || return 0   # idle 신호가 없어도 확인 창에 멈춘 워커는 여기서 잡는다
+      if stall_check "${CUR_N}" "${handle}" "$started"; then   # 정체(#74) — 호출부(screen_stop_check)가 사유에 PR 번호를 붙여 바로 멈춘다
+        log warn "#${CUR_N}: worker output tail ---"; terminal_tail "${handle}" | dim_lines || true   # PR 대기는 run_ticket이 찍는다
+        return 0
+      fi
       if [[ -n "$head" && "$head" != "$before" ]]; then
         [[ "$head" == "$seen" ]] || { seen="$head"; seen_at="$(date +%s)"; }
         if [[ $(( $(date +%s) - seen_at )) -ge $REPAIR_SETTLE_SEC && -z "$(progress_dirty)" ]]; then

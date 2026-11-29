@@ -540,6 +540,20 @@ for v in IDLE_STRIKES IDLE_RECHECK_SEC BACKGROUND_WAIT_SEC BACKGROUND_WAIT_REGEX
 done
 echo "ok  idle 대기 설정(IDLE_STRIKES·IDLE_RECHECK_SEC·BACKGROUND_WAIT_SEC·BACKGROUND_WAIT_REGEX)을 환경변수·loop.env 로 바꿈(#69)"
 
+# 정체 감지 설정(#74): STALL_SEC 기본 1800, 0 이면 끔. 같은 꼴로 환경변수·loop.env 로 바꾸고, 0 이상 정수가 아니면 시작하지 않는다(종료 코드 2)
+STC="$(grep -E '^STALL_SEC=' "$KIT/files/scripts/ticket-loop.sh")"
+stconf() { env -u STALL_SEC "$@" bash -c 'set -euo pipefail; [[ ! -f "${LOOPENV:-}" ]] || source "$LOOPENV"; eval "$1"; echo "$STALL_SEC"' _ "$STC"; }
+printf '%s\n' 'STALL_SEC="${STALL_SEC:-3600}"' > "$T/stall-loop.env"
+[[ "$(stconf)|$(stconf STALL_SEC=0)|$(stconf LOOPENV="$T/stall-loop.env")|$(stconf LOOPENV="$T/stall-loop.env" STALL_SEC=600)" == "1800|0|3600|600" ]] \
+  || fail "STALL_SEC 기본값·환경변수·loop.env: $(stconf)|$(stconf STALL_SEC=0)|$(stconf LOOPENV="$T/stall-loop.env")|$(stconf LOOPENV="$T/stall-loop.env" STALL_SEC=600) (기대 1800|0|3600|600)"
+for v in STALL_SEC=abc STALL_SEC=-1 STALL_SEC=30m STALL_SEC=01; do
+  rc=0; out="$(cd "$T" && env "$v" bash scripts/ticket-loop.sh --dry-run 2>&1)" || rc=$?
+  [[ $rc -eq 2 && "$out" == "STALL_SEC must be 0 or a positive integer (got '${v#*=}')" ]] || fail "$v 인데 시작함(rc=$rc): $out"
+done
+grep -q "^#   STALL_SEC " "$KIT/files/scripts/ticket-loop.sh" || fail "루프 스크립트 머리의 환경변수 목록에 STALL_SEC 가 없음"
+for f in docs/loop.md docs/loop.ko.md docs/stops.md docs/stops.ko.md docs/guide.html; do grep -q 'STALL_SEC' <(sed '/<h3>D\./,$d' "$KIT/$f") || fail "$f 에 STALL_SEC 가 없음"; done
+echo "ok  정체 감지 설정(STALL_SEC)을 환경변수·loop.env 로 바꿈, 정수가 아니면 종료 코드 2(#74)"
+
 # 사용량 한도 대기 상한(#12): 기본 10800초(3시간), 0 이면 지금처럼 바로 usage_limit 로 멈춘다. 환경변수·loop.env 로 바꾸고, 정수가 아니면 시작하지
 # 않는다(종료 코드 2)
 UC="$(grep -E '^USAGE_LIMIT_WAIT_SEC=' "$KIT/files/scripts/ticket-loop.sh")"
@@ -2562,7 +2576,7 @@ git -C "$TG/repo" push -q origin "$(git -C "$TG/repo" -c user.name=t -c user.ema
 sed -n '/^# ----- 알림 · 멈춤 보고 -----/,/^# ----- 알림 · 멈춤 보고 끝 -----/p' "$KIT/files/scripts/ticket-loop.sh" > "$TG/fn.sh"
 sed -n '/^# ---------- 무인 수습 ----------/,/^# ---------- 티켓 기록 · 스펙 리포트 ----------/p' "$KIT/files/scripts/ticket-loop.sh" >> "$TG/fn.sh"
 sed -n '/^idle_wait_ms() /p; /^GH_TRANSIENT_RE=/p; /^merge_pr() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" >> "$TG/fn.sh"
-sed -n '/^session_active_recently() {/,/^}/p; /^claude_project_dir() /p' "$KIT/files/scripts/ticket-loop.sh" >> "$TG/fn.sh"   # wait_for_verdict 의 idle 가드(#11)
+sed -n '/^session_active_recently() {/,/^}/p; /^session_log_newest() {/,/^}/p; /^claude_project_dir() /p' "$KIT/files/scripts/ticket-loop.sh" >> "$TG/fn.sh"   # wait_for_verdict 의 idle 가드(#11)
 sed -n '/^# ----- 화면 분류 -----/,/^# ----- 화면 분류 끝 -----/p' "$KIT/files/scripts/ticket-loop.sh" >> "$TG/fn.sh"   # 사용량 한도·확인 창(#10)
 grep -q '^triage() {' "$TG/fn.sh" && grep -q '^wait_for_verdict() {' "$TG/fn.sh" && grep -q '^idle_wait_ms() ' "$TG/fn.sh" && grep -q '^merge_pr() {' "$TG/fn.sh" \
   && grep -q '^session_active_recently() {' "$TG/fn.sh" && grep -q '^claude_project_dir() ' "$TG/fn.sh" && grep -q '^screen_kind() {' "$TG/fn.sh" \
@@ -2775,12 +2789,13 @@ echo "ok  무인 수습 연결(네 자리·수습 뒤 검증 로그 이름)"
 # idle 뒤 다시 보니 PR 이 열려 있어도 PR 이 idle 보다 먼저 열렸으면 일을 마친 워커(세지 않음), 나중이면 오판. PR 없이 센 idle 뒤에
 # 워커가 다시 일하면(화면이 바뀜·idle 이 풀림·PR 을 엶) 그 idle 들이 오판이고, idle 세 번으로 멈추면 그 연속 idle 은 오판이 아니다
 W="$T/idlefp"; mkdir -p "$W"
-for f in wait_for_pr idle_fp_add bg_wait pr_settle repair session_active_recently wait_for_verdict; do
+for f in wait_for_pr idle_fp_add bg_wait pr_settle repair session_active_recently session_log_newest wait_for_verdict; do
   sed -n "/^${f}() {/,/^}/p" "$KIT/files/scripts/ticket-loop.sh" >> "$W/fn.sh"
   grep -q "^${f}() " "$W/fn.sh" || fail "${f} 를 찾지 못함"
 done
-sed -n '/^idle_fp_count() /p; /^ci_run_sec() {/,/^}/p; /^claude_project_dir() /p; /^terminal_lost_note() /p; /^fmt_dur() /p' "$KIT/files/scripts/ticket-loop.sh" >> "$W/fn.sh"
-grep -q '^idle_fp_count() ' "$W/fn.sh" && grep -q '^ci_run_sec() ' "$W/fn.sh" && grep -q '^claude_project_dir() ' "$W/fn.sh" && grep -q '^terminal_lost_note() ' "$W/fn.sh" && grep -q '^fmt_dur() ' "$W/fn.sh" || fail "idle_fp_count·ci_run_sec·claude_project_dir·terminal_lost_note·fmt_dur 를 찾지 못함"
+sed -n '/^idle_fp_count() /p; /^ci_run_sec() {/,/^}/p; /^claude_project_dir() /p; /^terminal_lost_note() /p; /^fmt_dur() /p; /^fmt_epoch() /p' "$KIT/files/scripts/ticket-loop.sh" >> "$W/fn.sh"
+grep -q '^idle_fp_count() ' "$W/fn.sh" && grep -q '^ci_run_sec() ' "$W/fn.sh" && grep -q '^claude_project_dir() ' "$W/fn.sh" && grep -q '^terminal_lost_note() ' "$W/fn.sh" && grep -q '^fmt_dur() ' "$W/fn.sh" \
+  && grep -q '^fmt_epoch() ' "$W/fn.sh" || fail "idle_fp_count·ci_run_sec·claude_project_dir·terminal_lost_note·fmt_dur·fmt_epoch 를 찾지 못함"
 echo 'reach_reset() { :; }   # 백엔드 절의 것 — 이 검사들은 응답 없음 상태를 쓰지 않는다(터미널 끊김 사유 검사는 백엔드 절을 덧씌운다)' >> "$W/fn.sh"
 sed -n '/^# ----- 화면 분류 -----/,/^# ----- 화면 분류 끝 -----/p' "$KIT/files/scripts/ticket-loop.sh" >> "$W/fn.sh"   # 세 대기가 부르는 screen_check(#10)
 grep -q '^screen_kind() {' "$W/fn.sh" && grep -q '^screen_check() {' "$W/fn.sh" && grep -q '^screen_stop_check() {' "$W/fn.sh" || fail "화면 분류 블록을 찾지 못함"
@@ -3369,6 +3384,117 @@ grep -q '^  REACH_STATE_DIR="$(mktemp -d ' "$KIT/files/scripts/ticket-loop.sh" &
   || fail "REACH_STATE_DIR 를 잠금을 잡을 때 만들고 on_exit 에서 지우지 않음"
 echo "ok  터미널 끊김 사유(#61 — 원인 셋, 열린 PR 안내, 대기마다 응답 없음 시각을 새로)"
 
+# #74: idle 신호 없이(cmux lifecycle 빈 값 + 화면 읽힘) 세션 기록·워크트리·화면이 STALL_SEC 동안 그대로면 정체 — 워커에게 한 번 알리고, 그 뒤에도
+# 그대로면 worker_no_pr 로 멈춘다. 2026-11 실측 rental-portal #976(키트 0.9.31, cmux 0.65.2): 끝나지 않는 headless Chrome 스크립트를 백그라운드로 띄운
+# 워커가 "2 shells still running" 화면으로 3시간 31분 그대로였고, 루프는 티켓 제한 시간(14400s)에 멈췄다.
+# 시계는 가짜다 — terminal_idle 한 번(늘 idle 아님, PROGRESS_SEC=300)에 300초, sleep N 은 N초. 세션 기록·워크트리는 진짜 파일(진짜 git 저장소)이다
+STL="$W/stall"; rm -rf "$STL"; mkdir -p "$STL"
+git -C "$STL" init -q wt && echo base > "$STL/wt/a.txt" && echo keep > "$STL/wt/b.txt" && echo '*.log' > "$STL/wt/.gitignore"
+git -C "$STL/wt" add -A && git -C "$STL/wt" -c user.name=t -c user.email=t@t commit -qm init && STL_INIT="$(git -C "$STL/wt" rev-parse HEAD)"
+sed -n '/^progress_dirty() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" > "$STL/pd.sh"   # 진짜 것 — 다른 검사는 fn.sh 앞에서 가짜를 둔다
+grep -q '^progress_dirty() {' "$STL/pd.sh" || fail "progress_dirty 를 찾지 못함"
+# $1 어느 대기(pr | repair), 환경변수 EV("시각:종류 …" — screen 화면이 바뀜, edit 변경 파일 a.txt 를 또 고침(목록은 그대로), ignored 무시 파일만 바뀜,
+# session 세션 기록이 갱신됨, commit 커밋), STALL(STALL_SEC, 기본 1800), SCREEN(화면, 기본 BG_S2), AG(AGENT, 기본 claude), DL(마감, 기본 14400), GRACE(STARTUP_GRACE_SEC, 기본 400),
+# PSTALL(PROMPT_STALL_SEC, 기본 300), SEND_RC(알림 전송의 종료 코드, 기본 0 — 1 이면 입력에 초안이 있어 거부된 것)
+# → "종료 코드|종류|사유|알림 수|끝난 시각" (로그 $STL/log, 경고 $STL/warns, 보낸 알림 $STL/sent)
+stall_case() {
+  (cd "$W" && STL="$STL" INIT="$STL_INIT" WHICH="$1" UL_RE="$CLAUDE_UL_RE" BG_RE="$CLAUDE_BG_RE" SCREEN="${SCREEN:-$BG_S2}" bash -c '
+    set -euo pipefail
+    echo 0 > "$STL/clock"; echo 0 > "$STL/scnt"; : > "$STL/warns"; : > "$STL/stop"; : > "$STL/log"; : > "$STL/sent"; : > "$STL/out"
+    git -C "$STL/wt" reset -q --hard "$INIT"; git -C "$STL/wt" clean -qfdx; echo dirty > "$STL/wt/a.txt"   # 커밋 안 된 변경 파일 하나 — 목록은 내내 그대로
+    export TZ=UTC
+    source fn.sh; source "$STL/pd.sh"
+    B=1699920000   # 2023-11-14 00:00:00 UTC — 사유의 시각이 HH:MM:SS 그대로 읽힌다
+    now() { cat "$STL/clock"; }
+    date() { if [[ "${1:-}" == +%s ]]; then echo $(( B + $(now) )); else command date "$@"; fi; }
+    stamp() { local e=$(( B + $1 )); touch -d "@$e" "$SJ" 2>/dev/null || touch -t "$(command date -r "$e" +%Y%m%d%H%M.%S)" "$SJ"; }
+    tick() { local from to e t; from="$(now)"; to=$(( from + $1 )); echo "$to" > "$STL/clock"
+      for e in ${EV:-}; do t="${e%%:*}"; [[ $t -gt $from && $t -le $to ]] || continue
+        case "${e#*:}" in
+          screen) echo $(( $(cat "$STL/scnt") + 1 )) > "$STL/scnt" ;;
+          edit) echo "edit $t" >> "$STL/wt/a.txt" ;;
+          ignored) echo "$t" >> "$STL/wt/run.log" ;;
+          session) stamp "$to" ;;
+          commit) git -C "$STL/wt" -c user.name=t -c user.email=t@t commit -qam "c$t"; echo "dirty $t" > "$STL/wt/a.txt" ;;
+        esac
+      done; }
+    sleep() { tick "$1"; }
+    log() { local l=""; case "${1:-}" in title|step|ok|warn|err) [[ $# -lt 2 ]] || { l="$1"; shift; } ;; esac
+      if [[ "$l" == warn ]]; then echo "$*" >> "$STL/warns"; else echo "$*" >> "$STL/log"; fi; }
+    notify() { :; }; idle_wait_ms() { echo 300000; }; send_prompt() { :; }; progress_check() { :; }; pr_settle() { :; }
+    terminal_idle() { tick 300; return 1; }   # lifecycle 빈 값 + 화면 읽힘 — 백엔드 idle 대기가 상한으로 돌아온다
+    terminal_tail() { printf "%s\n  ⎿  v%s\n" "$SCREEN" "$(cat "$STL/scnt")"; }
+    # 알림 프롬프트: 입력이 화면에 찍히고 세션 기록에 사용자 메시지가 들어간다 — 그것만으로는 진행이 아니다
+    backend_send() { [[ "${SEND_RC:-0}" -eq 0 ]] || return 1; printf "%s\n" "$2" >> "$STL/sent"; echo $(( $(cat "$STL/scnt") + 1 )) > "$STL/scnt"; stamp "$(( $(now) + 1 ))"; }
+    dim_lines() { cat >/dev/null; }
+    open_pr_for() { :; }; pr_created_epoch() { :; }; pr_head_sha() { echo aaa1111; }
+    USAGE_LIMIT_REGEX="$UL_RE"; PERMISSION_PROMPT_REGEX="Do you want to proceed\\?"; PROMPT_STALL_SEC="${PSTALL:-300}"; BACKGROUND_WAIT_REGEX="$BG_RE"; BACKGROUND_WAIT_SEC=900
+    USAGE_LIMIT_WAIT_SEC=0; AGENT="${AG:-claude}"; PROGRESS_SEC=300; REPAIR_SETTLE_SEC=300; CUR_N=7; BACKEND_NAME=x
+    [[ "$AGENT" == claude ]] || { USAGE_LIMIT_REGEX=""; PERMISSION_PROMPT_REGEX=""; BACKGROUND_WAIT_REGEX=""; }   # codex 프리셋
+    STARTUP_GRACE_SEC="${GRACE:-400}"; IDLE_RECHECK_SEC=30; STALL_SETTLE_SEC=10; IDLE_STRIKES=3; SESSION_LOG_FRESH_SEC=30; STALL_SEC="${STALL:-1800}"
+    WT_PATH="$STL/wt"; PROG_WT="$STL/wt"; CLAUDE_CONFIG_DIR="$STL/cfg"; rm -rf "$STL/cfg"
+    SJ="$(claude_project_dir "$WT_PATH")/s1/subagents/agent-a.jsonl"; mkdir -p "$(dirname "$SJ")"; echo "{}" > "$SJ"; stamp 0
+    IDLE_FP_FILE="$(mktemp)"; LIMIT_WAIT_FILE="$(mktemp)"; WAIT_STOP_FILE="$STL/stop"; rc=0
+    case "$WHICH" in
+      pr) bg_wait wait_for_pr 7 h $(( $(date +%s) + ${DL:-14400} )) > "$STL/out" || rc=$? ;;
+      repair) repair h "고쳐라" $(( $(date +%s) + ${DL:-14400} )) 77 || rc=$? ;;
+    esac
+    wait_stop_read
+    echo "$rc|$WAIT_STOP_KIND|$WAIT_STOP_REASON|$(grep -c . "$STL/sent" || true)|$(now)"; rm -f "$IDLE_FP_FILE" "$LIMIT_WAIT_FILE"')
+}
+nudges() { grep -c -- '— nudging worker$' "$STL/warns" || true; }
+# 1) 아무것도 바뀌지 않음: 기동 유예(400초)가 끝난 뒤 첫 바퀴 t=600 부터 시계를 잰다 → t=2400 에 알림(로그 한 줄, 괄호는 화면의 백그라운드 셸 줄) → 10초 뒤(STALL_SETTLE_SEC)
+#    기준을 다시 잡고(t=2410, 알림이 찍은 화면·세션 기록은 진행이 아니다) → t=4210 에 PR 없이 멈춘다. 사유에 알린 시각·마지막 진행 시각·백그라운드 셸 줄
+for w in "pr 1" "repair 0"; do   # 어느 대기, 멈출 때의 종료 코드(PR 대기는 PR 없이 멈춤, 수리 대기는 끝 — 호출부가 screen_stop_check 로 멈춘다)
+  read -r which s_rc <<<"$w"
+  out="$(stall_case "$which")"
+  [[ "$out" == "$s_rc|worker_no_pr|worker stalled (no session/worktree/screen change for 30m, nudged at 00:40:00, last progress 00:10:00; 2 shells still running)|1|4210" ]] \
+    || fail "$which: 정체 → 알림 한 번 → 그대로면 worker_no_pr: $out $(cat "$STL/warns")"
+  grep -qxF '#7: no progress for 30m (2 shells still running) — nudging worker' "$STL/warns" || fail "$which: 알림 로그 줄: $(cat "$STL/warns")"
+  # 워커 화면 꼬리는 멈출 때 루프 로그에 한 번 — PR 대기는 run_ticket 이 찍고(여기서는 안 찍음), 수리 대기는 repair 가 찍는다(호출부가 바로 멈춘다)
+  [[ "$(grep -c 'worker output tail' "$STL/warns" || true)" == "$(( 1 - s_rc ))" ]] || fail "$which: 멈출 때 워커 화면 꼬리 줄: $(cat "$STL/warns")"
+  grep -q '진행이 30분째 없다' "$STL/sent" && grep -q '백그라운드 작업' "$STL/sent" && grep -q 'PR 본문' "$STL/sent" && [[ "$(wc -l < "$STL/sent")" -eq 1 ]] \
+    || fail "$which: 알림 프롬프트(한 줄, 진행 없음 N분·백그라운드 출력 확인·못 하면 PR 본문에): $(cat "$STL/sent")"
+  # 2) 알린 뒤 세 신호 중 하나라도 바뀌면 멈추지 않는다 — 시계를 새로 재고(t=2710), 다시 STALL_SEC 그대로면 두 번째 알림(t=4510), 그 뒤 그대로면 t=6320 에 멈춘다
+  for k in screen edit session commit; do
+    out="$(EV="2500:$k" stall_case "$which")"; [[ "$out" == "$s_rc|worker_no_pr|worker stalled (no session/worktree/screen change for 30m, nudged at 01:15:10, last progress 00:45:10; 2 shells still running)|2|6320" ]] \
+      || fail "$which: 알린 뒤 ${k} 이 바뀌면 정체 구간이 끝나고 다음 구간에 다시 알려야: $out"
+  done
+done
+# 알림 20초 뒤의 반응(출력을 보고 다시 기다림 — 세션 기록만 바뀜)도 진행이다 — 기준은 STALL_SETTLE_SEC(10초) 뒤에 잡으므로 묻히지 않는다
+out="$(EV="2420:session" stall_case pr)"; [[ "$out" == "1|worker_no_pr|"*"|2|6320" ]] || fail "알림 직후의 반응을 기준에 묻어 멈춤: $out"
+# 알림이 거부되면(입력에 초안 — cmux paste --submit) 경고 한 줄 뒤 알린 것으로 치고, 사유가 거부를 적는다
+out="$(SEND_RC=1 stall_case pr)"
+[[ "$out" == "1|worker_no_pr|worker stalled (no session/worktree/screen change for 30m, nudge not accepted at 00:40:00, last progress 00:10:00; 2 shells still running)|0|4210" ]] \
+  && grep -qxF '#7: the nudge was not accepted (terminal h)' "$STL/warns" || fail "거부된 알림: $out $(cat "$STL/warns")"
+# 3) 같은 파일만 계속 고치는 워커(변경 파일 목록은 그대로)는 정체가 아니다 — 알림 없이 마감까지. 무시 파일만 바뀌는 것은 진행이 아니다
+out="$(EV="900:edit 1800:edit 2700:edit 3600:edit 4500:edit" DL=5000 stall_case pr)"; [[ "$out" == "2|||0|5100" ]] || fail "같은 파일을 계속 고치는 워커를 정체로 봄: $out"
+out="$(EV="900:ignored 1800:ignored 2700:ignored 3600:ignored" stall_case pr)"; [[ "$out" == "1|worker_no_pr|worker stalled "*"|1|4210" ]] || fail "무시 파일의 변화를 진행으로 셈: $out"
+# 4) 화면이 바뀌지 않아도 세션 기록이 갱신되면 진행이다(claude). codex 는 세션 기록을 보지 않는다 — 워크트리·화면만. 백그라운드 셸 줄이 없으면 괄호째 뺀다
+out="$(EV="900:session 1800:session 2700:session 3600:session" DL=5000 stall_case pr)"; [[ "$out" == "2|||0|5100" ]] || fail "세션 기록 갱신을 진행으로 세지 않음: $out"
+out="$(AG=codex EV="900:session 1800:session 2700:session 3600:session" stall_case pr)"
+[[ "$out" == "1|worker_no_pr|worker stalled (no session/worktree/screen change for 30m, nudged at 00:40:00, last progress 00:10:00)|1|4210" ]] && grep -qxF '#7: no progress for 30m — nudging worker' "$STL/warns" \
+  || fail "codex: 세션 기록 없이 워크트리·화면으로 재고, 백그라운드 줄이 없으면 괄호째 빼야: $out $(cat "$STL/warns")"
+# 5) 화면이 사용량 한도·확인 창이면 정체로 다루지 않는다 — 그쪽 규칙이 맡는다(한도는 idle 이 아니면 기다릴 뿐, 확인 창은 PROMPT_STALL_SEC 체류로 멈춤)
+out="$(SCREEN="$LIMIT_A" STALL=300 DL=3000 stall_case pr)"; [[ "$out" == "2|||0|3000" ]] || fail "한도 화면에 알림을 보냄: $out"
+out="$(SCREEN="$PROMPT_S" STALL=120 GRACE=0 PSTALL=900 stall_case pr)"; [[ "$out" == "1|worker_no_pr|worker is waiting at a confirmation prompt: Do you want to proceed? (screen unchanged for 900s)|0|1200" ]] || fail "확인 창 화면에 알림을 보냄: $out"
+# 6) STALL_SEC=0 이면 감지하지 않는다 — 전처럼 마감까지(로그·알림 없음)
+out="$(STALL=0 DL=5000 stall_case pr)"; [[ "$out" == "2|||0|5100" && ! -s "$STL/warns" ]] || fail "STALL_SEC=0 인데 정체를 감지함: $out $(cat "$STL/warns")"
+out="$(STALL=0 DL=5000 stall_case repair)"; [[ "$out" == "1|||0|5100" && ! -s "$STL/warns" ]] || fail "repair: STALL_SEC=0 인데 정체를 감지함: $out $(cat "$STL/warns")"
+# 호출부(screen_stop_check): 정체 멈춤은 worker_no_pr 수습(진단만) 뒤 멈추고, 수리 대기면 사유에 PR 번호가 실린다. 확인 창과 달리 "답하지 않는다"가 아니라
+# 백그라운드 작업을 끄지 않는다고 적는다
+ST_R='worker stalled (no session/worktree/screen change for 30m, nudged at 00:32:00, last progress 00:02:00; 2 shells still running)'
+out="$(stopchk_case "worker_no_pr"$'\t'"${ST_R}" " while repairing PR #34")"
+[[ "$out" == "triage|worker_no_pr|#7: ${ST_R} while repairing PR #34. The loop sends one nudge and does not stop the worker's background jobs — check the issue-7 worktree in cmux. ${LOST_NOTE}"$'\n'"die|worker_no_pr|#7: ${ST_R} while repairing PR #34. The loop sends one nudge and does not stop the worker's background jobs — check the issue-7 worktree in cmux. ${LOST_NOTE} — triage (project): stuck on rm" ]] \
+  || fail "screen_stop_check: 정체 멈춤은 worker_no_pr 수습 뒤 PR 번호를 실어 멈춰야: $out"
+# 배선: 두 대기의 idle 아님 가지가 screen_check 바로 뒤에 stall_check 를 부르고, 대기가 시작할 때(그리고 한도 대기에서 돌아올 때) 상태를 비운다. 수습 대기는 보지 않는다
+for f in wait_for_pr repair; do
+  body="$(sed -n "/^${f}() {/,/^}/p" "$KIT/files/scripts/ticket-loop.sh")"
+  grep -A1 -F '! screen_check "${handle}" worker 0 ||' <<<"$body" | grep -qF 'stall_check "' && [[ "$(grep -c 'stall_reset' <<<"$body")" -ge 2 ]] || fail "${f} 가 idle 아님 가지에서 stall_check 를 부르지 않거나 상태를 비우지 않음"
+done
+! sed -n '/^wait_for_verdict() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" | grep -q 'stall_' || fail "수습 대기(wait_for_verdict)가 정체 감지를 본다"
+echo "ok  정체 감지(#74 — 세션 기록·워크트리 내용·화면이 STALL_SEC 그대로면 알림 한 번, 그 뒤 그대로면 worker_no_pr, 알림이 만든 변화는 진행 아님, 수리 대기도 같음)"
+
 # CI 수리(repair_ci): 수리 뒤 head 가 바뀌면 0(충돌·CI 확인부터 다시), 그대로면 CI 를 한 번 더 보고 통과면 0, 실패면 1(호출부가 멈춘다).
 # 2026-10-21 rental-portal #258: 러너 설치 경합으로 실패한 job 을 워커가 `gh run rerun --failed` 로만 다시 돌려 1분 뒤 통과했는데,
 # 0.9.4 까지는 head 가 그대로라 "no new commit was pushed after the repair" 로 멈췄다
@@ -3699,7 +3825,7 @@ grep -q 'setup-ticket-loop' <<<"$out" && grep -q 'In Codex' <<<"$out" || fail "c
 C="$T/npx-cmux"; mkdir -p "$C"; git -C "$C" init -q -b main; git -C "$C" commit -q --allow-empty -m init
 (cd "$C" && node "$KIT/bin/ticket-loop-kit.js" init --yes --backend cmux --no-skills --no-github --no-git-credential >/dev/null) || fail "cmux 백엔드 init 실패"
 grep -qxF 'BACKEND="${BACKEND:-cmux}"' "$C/.ticket-loop/loop.env" || fail "cmux 선택이 loop.env 에 반영되지 않음"
-for l in 'IDLE_STRIKES="${IDLE_STRIKES:-3}"' 'IDLE_RECHECK_SEC="${IDLE_RECHECK_SEC:-30}"' 'BACKGROUND_WAIT_SEC="${BACKGROUND_WAIT_SEC:-900}"' 'BACKGROUND_WAIT_REGEX="${BACKGROUND_WAIT_REGEX:-[0-9]+ shells? still running}"' 'USAGE_LIMIT_WAIT_SEC="${USAGE_LIMIT_WAIT_SEC:-10800}"'; do
+for l in 'IDLE_STRIKES="${IDLE_STRIKES:-3}"' 'IDLE_RECHECK_SEC="${IDLE_RECHECK_SEC:-30}"' 'BACKGROUND_WAIT_SEC="${BACKGROUND_WAIT_SEC:-900}"' 'BACKGROUND_WAIT_REGEX="${BACKGROUND_WAIT_REGEX:-[0-9]+ shells? still running}"' 'USAGE_LIMIT_WAIT_SEC="${USAGE_LIMIT_WAIT_SEC:-10800}"' 'STALL_SEC="${STALL_SEC:-1800}"'; do
   grep -qxF "# $l" "$C/.ticket-loop/loop.env" || fail "새 loop.env 에 idle 대기 설정(#69) 예시 줄이 없음: $l"
   grep -qF "$l" "$KIT/files/scripts/ticket-loop.sh" || fail "loop.env 예시의 기본값이 루프 스크립트와 다름: $l"
 done
