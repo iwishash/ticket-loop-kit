@@ -106,6 +106,12 @@ set -euo pipefail
 #                       그 명령으로 마지막 통과 뒤의 병합 커밋을 이분 탐색해 처음 실패하는 병합을 찾아 멈춤 사유·무인 수습에 넘긴다.
 #                       아직 검증하지 않은 병합과 그 번호를 받은 검증을 아직 통과하지 못한 스펙 완료는 .git/ticket-loop-post-merge.json에
 #                       남아 멈췄다 다시 실행해도 이어진다
+#   POST_MERGE_SKIP_SAME_TREE 1이면 검증할 기본 브랜치 끝의 트리가 창의 마지막 병합에서 CI 통과를 확인한 PR head의 트리와 같을 때 검증을
+#                       건너뛰고 통과로 다룬다(기본 0 = 늘 돌린다). 루프는 직렬이라 PR head는 병합 직전 기본 브랜치 위에 있고, 그 트리는 CI가 방금
+#                       통과한 것이다. 창에 스펙 완료가 적힌 검증(스펙 끝)·CI가 붙지 않은 병합·루프 밖 병합·수습 뒤 재검증은 늘 돈다. 커밋이 아니라
+#                       트리를 비교하므로 병합 방식과 상관없고, 사람의 병합이 끼거나 CI 뒤에 push·base가 움직였으면 트리가 달라 돈다.
+#                       POST_MERGE_CMD의 검사가 모두 PR CI에서 같은 명령으로 돌 때만 켠다 — CI에 없는 검사(통합·E2E 등)를 돌리는 저장소에서
+#                       켜면 그 검사가 도는 유일한 자리가 사라진다
 #   POST_MERGE_COPY     POST_MERGE_CMD 전에 메인 체크아웃에서 복사할 파일들(공백 구분), 예 ".env.local". 검증 워크트리를 정리한 뒤에 놓는다 —
 #                       메인 체크아웃에서 지운 파일은 검증 워크트리에도 남지 않는다
 #   POST_MERGE_KEEP     검증 워크트리를 정리할 때 남길 경로 패턴(공백 구분, .gitignore 꼴 — 검증 워크트리 루트 기준, 슬래시 없으면 어느 깊이든,
@@ -259,6 +265,7 @@ CI_SKIP_CMD="${CI_SKIP_CMD:-}"
 POST_MERGE_CMD="${POST_MERGE_CMD:-}"
 POST_MERGE_RETRY_CMD="${POST_MERGE_RETRY_CMD:-}"
 POST_MERGE_EVERY="${POST_MERGE_EVERY:-4}"
+POST_MERGE_SKIP_SAME_TREE="${POST_MERGE_SKIP_SAME_TREE:-0}"
 POST_MERGE_COPY="${POST_MERGE_COPY:-}"
 POST_MERGE_KEEP="${POST_MERGE_KEEP:-}"
 POST_MERGE_PORT="${POST_MERGE_PORT:-}"
@@ -412,6 +419,7 @@ fi
 [[ "$BACKGROUND_WAIT_SEC" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "BACKGROUND_WAIT_SEC must be 0 or a positive integer (got '${BACKGROUND_WAIT_SEC}')" >&2; exit 2; }
 [[ "$USAGE_LIMIT_WAIT_SEC" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "USAGE_LIMIT_WAIT_SEC must be 0 or a positive integer (got '${USAGE_LIMIT_WAIT_SEC}')" >&2; exit 2; }
 [[ "$POST_MERGE_EVERY" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "POST_MERGE_EVERY must be 0 or a positive integer (got '${POST_MERGE_EVERY}')" >&2; exit 2; }
+[[ "$POST_MERGE_SKIP_SAME_TREE" =~ ^[01]$ ]] || { echo "POST_MERGE_SKIP_SAME_TREE must be 0 or 1 (got '${POST_MERGE_SKIP_SAME_TREE}')" >&2; exit 2; }
 for p in $LOOP_PORTS; do
   [[ "$p" =~ ^[1-9][0-9]*$ && ${#p} -le 5 && $p -le 65535 ]] || { echo "LOOP_PORTS must be port numbers 1-65535 separated by spaces (got '${LOOP_PORTS}')" >&2; exit 2; }
 done
@@ -2092,6 +2100,26 @@ ci_passed() {
 
 pr_head_sha() { gh pr view "$1" --json headRefOid -q .headRefOid; }
 
+# ci_passed와 같고, 통과하면 CI가 확인한 PR head를 CI_HEAD에 남긴다(POST_MERGE_SKIP_SAME_TREE — #73). 체크를 보기 전과 통과한 뒤에 head를
+# 읽어 같을 때만 그 커밋이다 — 그사이 push가 끼면 어느 커밋의 체크를 봤는지 모르므로 비운다(병합 뒤 검증이 돈다). 병합 뒤에 headRefOid를
+# 다시 묻지 않는다: 병합은 --match-head-commit 없이 하므로 CI 통과와 병합 사이의 push가 CI를 거치지 않고 병합될 수 있다.
+# 그 설정이나 병합 뒤 검증이 꺼졌으면 head를 읽지 않는다(gh 호출을 늘리지 않는다)
+CI_HEAD=""
+ci_passed_at_head() {
+  local before after
+  CI_HEAD=""
+  [[ "${POST_MERGE_SKIP_SAME_TREE:-0}" == 1 && ${POST_MERGE:-0} -eq 1 ]] || { ci_passed "$1"; return; }
+  before="$(pr_head_sha "$1" 2>/dev/null || true)"
+  ci_passed "$1" || return 1
+  after="$(pr_head_sha "$1" 2>/dev/null || true)"
+  if [[ -n "$before" && "$after" == "$before" ]]; then CI_HEAD="$before"
+  else
+    before="${before:0:7}"; after="${after:0:7}"
+    log warn "PR #$1: could not pin the head CI passed on (${before:-?} before the checks, ${after:-?} after) — the post-merge check will not be skipped for this merge"
+  fi
+  return 0
+}
+
 # CI 수리를 보내고 기다린다. 0: 충돌·CI 확인부터 다시 볼 것, 1: 새 커밋도 없고 CI도 그대로 실패. 제한 시간이면 멈춘다.
 # 코드를 바꾸지 않는 수리도 있다 — 러너·네트워크 장애로 실패한 job은 `gh run rerun --failed`로 다시 돌리면 녹색이 되고, push할 커밋이
 # 없다(2026-10-21 rental-portal #258: 같은 HOME을 나눠 쓰는 self-hosted 러너 둘의 설치 경합. 워커는 재실행만 했고 1분 뒤 통과했는데,
@@ -2200,7 +2228,8 @@ post_merge_worktree_path() {
 # 테스트한 그 상태다 — 워커의 관련 테스트가 이미 돈 코드에 전체 스위트를 다시 도는 것이다. 실측(rental-portal, 0.9.5): 통합 테스트가
 # 티켓마다 47~52분, 스펙 #248에서 12회 9.8시간이었고, 워커가 PR 전에 관련 통합 테스트를 돌리기 시작한 뒤 34회 동안 잡은 회귀는 없었다.
 #   PM_BASE     창의 시작 — 마지막으로 검증을 통과한 커밋(없으면 창 첫 병합의 부모)
-#   PM_PENDING  아직 검증을 거치지 않은 루프의 병합, 한 줄에 "이슈<탭>PR<탭>병합 커밋"(병합 순서)
+#   PM_PENDING  아직 검증을 거치지 않은 루프의 병합, 한 줄에 "이슈<탭>PR<탭>병합 커밋<탭>CI 확인 head"(병합 순서). CI 확인 head는 루프가 CI
+#               통과를 확인한 PR head(ci_passed_at_head — POST_MERGE_SKIP_SAME_TREE가 켜졌을 때만, #73)이고 없으면 그 칸이 없다(CI 없는 병합·루프 밖 병합)
 #   PM_SPEC_COMPLETE  창의 병합이 끝낸 스펙 번호들(공백 구분, 보통 하나) — 검증 명령이 TICKET_LOOP_POST_MERGE_SPEC_COMPLETE로 받는다.
 #               병합이 모두 검증을 거친 뒤에 닫힌 스펙이면 창이 비어도 남는다(루프 끝 검증이 받는다 — pm_flush_end)
 # 셋 다 PM_STATE_FILE에 남는다. 이분 탐색은 PM_PENDING이 아니라 git의 PM_BASE..끝을 훑는다 — 사람이 병합한 커밋도 범위에 든다
@@ -2222,18 +2251,20 @@ pm_save() {
   if [[ -z "$PM_BASE" && -z "$PM_PENDING" && -z "$PM_SPEC_COMPLETE" ]]; then rm -f "$PM_STATE_FILE"; return 0; fi
   jq -Rn --arg base "$PM_BASE" --arg specs "$PM_SPEC_COMPLETE" '
     {base: (if $base == "" then null else $base end),
-     pending: [inputs | split("\t") | select(length == 3 and .[0] != "")
-               | {issue: (.[0] | tonumber), pr: (if .[1] == "" then null else (.[1] | tonumber) end), commit: (if .[2] == "" then null else .[2] end)}],
+     pending: [inputs | split("\t") | select(length >= 3 and .[0] != "")
+               | {issue: (.[0] | tonumber), pr: (if .[1] == "" then null else (.[1] | tonumber) end), commit: (if .[2] == "" then null else .[2] end)}
+                 + (if (.[3] // "") == "" then {} else {ci_head: .[3]} end)],
      spec_complete: ($specs | split(" ") | map(select(. != "") | tonumber))}' \
     <<<"$PM_PENDING" > "$PM_STATE_FILE" 2>/dev/null || log warn "could not save the post-merge check state (${PM_STATE_FILE})"
 }
 
-# 시작 때 지난 실행이 남긴 창을 읽는다. 창의 시작이 기본 브랜치에 없으면(강제 push 등) 시작만 버린다 — 병합들은 여전히 검증해야 한다
+# 시작 때 지난 실행이 남긴 창을 읽는다. 창의 시작이 기본 브랜치에 없으면(강제 push 등) 시작만 버린다 — 병합들은 여전히 검증해야 한다.
+# ci_head가 없는 항목(0.9.34까지의 상태 파일, CI 확인 head가 없는 병합)은 그 칸 없이 읽는다 — 그 병합이 창의 마지막이면 검증이 돈다
 pm_load() {
   [[ -n "${PM_STATE_FILE:-}" && -f "$PM_STATE_FILE" ]] || return 0
   local base pending specs
   if ! base="$(jq -r '.base // ""' "$PM_STATE_FILE" 2>/dev/null)" \
-     || ! pending="$(jq -r '.pending[]? | [(.issue | tostring), (.pr // "" | tostring), (.commit // "")] | join("\t")' "$PM_STATE_FILE" 2>/dev/null)" \
+     || ! pending="$(jq -r '.pending[]? | [(.issue | tostring), (.pr // "" | tostring), (.commit // "")] + (if (.ci_head // "") == "" then [] else [.ci_head] end) | join("\t")' "$PM_STATE_FILE" 2>/dev/null)" \
      || ! specs="$(jq -r '[.spec_complete[]? | tostring] | join(" ")' "$PM_STATE_FILE" 2>/dev/null)"; then
     log warn "post-merge check: unreadable state ${PM_STATE_FILE} — ignored"
     return 0
@@ -2248,13 +2279,13 @@ pm_load() {
   PM_BASE="$base"; PM_PENDING="$pending"; PM_SPEC_COMPLETE="$specs"
 }
 
-# 루프가 병합한 티켓을 창에 넣는다. $1 이슈 $2 PR $3 병합 커밋(모르면 빈 값). 창이 처음 열리면 시작은 그 병합의 부모다
+# 루프가 병합한 티켓을 창에 넣는다. $1 이슈 $2 PR $3 병합 커밋(모르면 빈 값) $4 CI 확인 head(없으면 빈 값). 창이 처음 열리면 시작은 그 병합의 부모다
 pm_add() {
   local commit="${3:-}"
   if [[ -z "$PM_BASE" && -z "$PM_PENDING" && -n "$commit" ]]; then
     PM_BASE="$(git -C "$ROOT" rev-parse -q --verify "${commit}^1" 2>/dev/null || true)"
   fi
-  PM_PENDING+="${PM_PENDING:+$'\n'}${1}"$'\t'"${2:-}"$'\t'"${commit}"
+  PM_PENDING+="${PM_PENDING:+$'\n'}${1}"$'\t'"${2:-}"$'\t'"${commit}${4:+$'\t'$4}"
   pm_save
 }
 
@@ -2333,7 +2364,7 @@ pm_probe() {
 pm_describe() {
   local line issue pr pc
   while IFS= read -r line; do   # 탭 IFS로 read 하면 빈 칸(PR을 모름)이 붙어 버린다 — 직접 자른다
-    issue="${line%%$'\t'*}"; pc="${line#*$'\t'}"; pr="${pc%%$'\t'*}"; pc="${pc#*$'\t'}"
+    issue="${line%%$'\t'*}"; pc="${line#*$'\t'}"; pr="${pc%%$'\t'*}"; pc="${pc#*$'\t'}"; pc="${pc%%$'\t'*}"   # 넷째 칸(CI 확인 head)은 버린다
     [[ -z "$pc" || "$pc" != "$1" ]] || { printf '#%s (%scommit %s)' "$issue" "${pr:+PR #${pr}, }" "${1:0:7}"; return 0; }
   done <<<"$PM_PENDING"
   printf 'commit %s %s' "${1:0:7}" "$(git -C "$2" log -1 --format=%s "$1" 2>/dev/null)"
@@ -2382,7 +2413,7 @@ pm_window_json() {
   jq -Rnc --arg base "$PM_BASE" --arg bisect "$PM_BISECT" --arg first "$PM_FIRST_FAILING" --arg specs "$PM_SPEC_COMPLETE" '
     def str: if . == "" then null else . end;
     {base: ($base | str), first_failing_commit: ($first | str), bisect: ($bisect | str),
-     pending: [inputs | split("\t") | select(length == 3 and .[0] != "")
+     pending: [inputs | split("\t") | select(length >= 3 and .[0] != "")
                | {issue: (.[0] | tonumber), pr: (if .[1] == "" then null else (.[1] | tonumber) end), commit: (.[2] | str)}],
      spec_complete: ($specs | split(" ") | map(select(. != "") | tonumber))}' <<<"$PM_PENDING"
 }
@@ -2436,6 +2467,43 @@ pm_clean() {
   rm -f "$errf"
 }
 
+# 커밋 $1의 트리. 로컬에 없으면(브랜치가 지워짐) origin에서 그 커밋을 받아 보고, 그래도 없으면 GitHub API로 읽는다. 못 읽으면 비0
+pm_tree_of() {
+  local t
+  if t="$(git -C "$ROOT" rev-parse -q --verify "${1}^{tree}" 2>/dev/null)"; then printf '%s' "$t"; return 0; fi
+  if git -C "$ROOT" fetch -q origin "$1" 2>/dev/null && t="$(git -C "$ROOT" rev-parse -q --verify "${1}^{tree}" 2>/dev/null)"; then printf '%s' "$t"; return 0; fi
+  t="$(gh api "repos/${OWNER_REPO}/git/commits/${1}" --jq .tree.sha 2>/dev/null)" && [[ "$t" =~ ^[0-9a-f]{40}$ ]] || return 1
+  printf '%s' "$t"
+}
+
+# 같은 트리면 검증을 건너뛰나(POST_MERGE_SKIP_SAME_TREE=1, #73). 검증 워크트리를 기본 브랜치 끝($2 커밋)으로 옮긴 뒤, 검증 명령·포트 대기·
+# 워크트리 정리 전에 부른다. 창의 마지막 병합에 CI 확인 head가 있고, 끝의 트리가 그 head의 트리와 같고, 창에 스펙 완료가 없으면 0 — 결과
+# 문구는 PM_SKIP. 창의 앞쪽 병합은 보지 않는다: 검증은 늘 끝 하나만 돌리므로 끝이 CI가 확인한 트리면 그 앞은 덮였다. 스펙 끝 검증은
+# 건너뛰지 않는다 — 저장소가 스펙 끝에만 더 무거운 검증을 돌릴 수 있게(TICKET_LOOP_POST_MERGE_SPEC_COMPLETE). 수습 뒤 재검증($3
+# -after-triage)도 늘 돈다. 돌릴 때는 왜 도는지 한 줄을 남긴다 — 중복 검증이 왜 남았는지 로그에서 바로 보이게. 설정이 꺼졌으면 조용히 1
+pm_skip_same_tree() {
+  local n="$1" head="$2" tag="${3:-}" last issue pr ci ct ht why
+  PM_SKIP=""
+  [[ "${POST_MERGE_SKIP_SAME_TREE:-0}" == 1 ]] || return 1
+  last="$(tail -n 1 <<<"$PM_PENDING")"
+  issue="$(cut -f1 <<<"$last")"; pr="$(cut -f2 <<<"$last")"; ci="$(cut -f4 <<<"$last")"
+  if [[ "$tag" == -after-triage ]]; then why="re-checks after triage always run"
+  elif [[ -n "$PM_SPEC_COMPLETE" ]]; then why="spec $(pm_spec_list) complete — spec-end checks always run"
+  elif [[ -z "$PM_PENDING" ]]; then why="no merge in the window"
+  elif [[ -z "$ci" ]]; then why="no CI-verified head for the last merge #${issue}${pr:+ (PR #${pr})} — merged without CI checks or outside the loop, or queued while the setting was off"
+  elif ! ct="$(pm_tree_of "$ci")"; then why="could not read the tree of CI-verified head ${ci:0:7} of PR #${pr}"
+  else
+    ht="$(git -C "$ROOT" rev-parse -q --verify "${head}^{tree}" 2>/dev/null || true)"
+    if [[ -n "$ht" && "$ht" == "$ct" ]]; then
+      PM_SKIP="skipped — tree identical to CI-verified head ${ci:0:7} of PR #${pr}"
+      return 0
+    fi
+    why="tree ${ht:0:7} of ${BASE_BRANCH} at ${head:0:7} differs from tree ${ct:0:7} of CI-verified head ${ci:0:7} of PR #${pr}"
+  fi
+  log step "#${n}: post-merge check runs — ${why} (POST_MERGE_SKIP_SAME_TREE=1)"
+  return 1
+}
+
 # 반환 0: 통과(재실행에서 통과한 것 포함), 1: 실패(로그 꼬리를 남긴다). $2 로그 이름에 붙일 꼬리표 — 무인 수습 뒤 다시 돌릴 때
 # (post-merge-N-after-triage.log) 앞 실행의 로그를 덮지 않게
 run_post_merge() {
@@ -2459,9 +2527,16 @@ run_post_merge() {
   fi
   git -C "$ROOT" fetch -q origin "$BASE_BRANCH"
   git -C "$wt" checkout -q -f --detach "origin/${BASE_BRANCH}" || { log warn "#${n}: failed to move the check worktree to origin/${BASE_BRANCH}"; return 1; }
-  pm_clean "$n" "$wt"
   head="$(git -C "$wt" rev-parse HEAD)"
   cover="$(pm_cover "$n")"   # 묶어 돌리면(POST_MERGE_EVERY) 이 검증이 덮는 병합들
+  # CI가 방금 통과한 트리 그대로면 돌리지 않고 통과로 다룬다(POST_MERGE_SKIP_SAME_TREE, #73) — 병합 뒤 검증 시간은 0
+  if pm_skip_same_tree "$n" "$head" "$tag"; then
+    POST_MERGE_RESULT="${PM_SKIP}${cover}"
+    log ok "#${n}: post-merge check ${POST_MERGE_RESULT}"
+    pm_passed "$head"
+    return 0
+  fi
+  pm_clean "$n" "$wt"
   for f in $POST_MERGE_COPY; do
     [[ ! -f "$MAIN_WT/$f" ]] || cp "$MAIN_WT/$f" "$wt/$f"
   done
@@ -3354,6 +3429,7 @@ run_ticket() {
   LIMIT_WAIT_FILE="$(mktemp "${TMPDIR:-/tmp}/ticket-loop-limit-${n}.XXXXXX")"   # 사용량 한도를 기다린 초 한 번에 한 줄(limit_wait_sec)
   # 병합 뒤 검증 결과는 병합한 뒤에야 정한다 — 0.9.6까지는 "skipped"로 시작해, 병합 전에 멈춘 티켓의 기록이 "검증을 건너뜀"으로 남았다
   POST_MERGE_RESULT=""; POST_MERGE_LOG=""; POST_MERGE_RETRY_LOG=""; POST_MERGE_WHY=""; POST_MERGE_SPEC_COMPLETE=""
+  PM_SKIP=""   # 같은 트리라 건너뛴 병합 뒤 검증의 문구(#73) — 앞 티켓의 값이 이 티켓의 완료 알림에 실리지 않게
   log title "=== #${n} ${title} ==="
   CUR_N="$n"; CUR_TITLE="$title"; CUR_STARTED="$started_at"; CUR_STARTED_ISO="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"; STOP_ISSUE="$n"
   CUR_PR=""; CUR_MODEL=""; CUR_CI_SEC=""; CUR_PICKUP_SEC=""; CUR_ROUND=0; CUR_AGENT_PATHS=""
@@ -3423,13 +3499,13 @@ run_ticket() {
     fi
     if ! ci_expected "${pr}"; then
       log step "#${n}: PR excluded by the repository CI path filter (${CI_SKIP_CMD:+CI_SKIP_CMD}${CI_SKIP_CMD:-CI_SKIP_REGEX}) — merging without checks (PR #${pr})"
-      ci_sec=-1
+      ci_sec=-1; CI_HEAD=""   # CI가 확인한 head가 없다 — 병합 뒤 검증을 건너뛰지 않는다(#73)
       break
     fi
     log step "#${n}: waiting for CI (PR #${pr})"
     ci_started="$(date +%s)"
     phase ci "$ci_from"; ci_from=""   # 첫 회는 PR이 열린 때부터(PR을 알아채기 전에도 CI는 돈다)
-    if ci_passed "${pr}"; then
+    if ci_passed_at_head "${pr}"; then
       phase ""
       ci_sec="$(ci_run_sec "${pr}")"; [[ -n "$ci_sec" ]] || ci_sec=$(( $(date +%s) - ci_started ))
       break
@@ -3482,7 +3558,7 @@ run_ticket() {
   if [[ $POST_MERGE -eq 1 ]]; then
     if [[ $ci_sec -ge 0 ]] || spec_closed_this_run "$spec"; then
       git -C "$ROOT" fetch -q origin "$BASE_BRANCH" || true   # 병합 커밋의 부모(창의 시작)를 읽으려고
-      pm_add "${n}" "${pr}" "$(gh pr view "${pr}" --json mergeCommit -q '.mergeCommit.oid // empty' 2>/dev/null || true)"
+      pm_add "${n}" "${pr}" "$(gh pr view "${pr}" --json mergeCommit -q '.mergeCommit.oid // empty' 2>/dev/null || true)" "$CI_HEAD"
     fi
     pm_spec_closed "$spec"   # 이 병합이 스펙을 끝냈으면 창에 — 창을 덮는 검증이 TICKET_LOOP_POST_MERGE_SPEC_COMPLETE로 받는다
     if pm_due "${n}" "$spec"; then
@@ -3511,7 +3587,8 @@ run_ticket() {
   log ok "#${n} summary: wall-clock $(( ($(date +%s) - started_at) / 60 ))m, PR #${pr}${CUR_PICKUP_SEC:+ (picked up after ${CUR_PICKUP_SEC}s)}, CI $([[ $ci_sec -ge 0 ]] && echo "${ci_sec}s" || echo "none (path excluded from CI)"), repairs ${round}, idle false positives $(idle_fp_count), post-merge check ${POST_MERGE_RESULT}${TRIAGE_RESULT:+, triage ${TRIAGE_RESULT%%: *}}"
   record_ticket "merged"; CUR_N=""; rm -f "$IDLE_FP_FILE" "$LIMIT_WAIT_FILE"
   [[ $post_rc -eq 0 ]] || die "$reason"
-  notify "Ticket done" "#${n} ${title} — PR #${pr}, $(( ($(date +%s) - started_at) / 60 ))m" done
+  # 같은 트리라 건너뛴 병합 뒤 검증(#73)은 Slack에도 적는다 — 검증이 돌지 않았다는 것이 통과와 구별되게
+  notify "Ticket done" "#${n} ${title} — PR #${pr}, $(( ($(date +%s) - started_at) / 60 ))m${PM_SKIP:+, post-merge check ${PM_SKIP}}" done
   STOP_ISSUE=""
 }
 
@@ -3535,7 +3612,9 @@ case "$POST_MERGE_EVERY" in
   0) pm_every_note=", when a spec or the run ends" ;;
   *) pm_every_note=", every ${POST_MERGE_EVERY} merged tickets and when a spec or the run ends" ;;
 esac
-log "post-merge check: $([[ $POST_MERGE -eq 1 ]] && echo "on${pm_every_note} — ${POST_MERGE_CMD}${POST_MERGE_RETRY_CMD:+ (retry once on failure: ${POST_MERGE_RETRY_CMD})}" || echo "off")"
+pm_skip_note=""
+[[ $POST_MERGE_SKIP_SAME_TREE -eq 0 ]] || pm_skip_note="; skipped when the tree is the one CI passed on, except at a spec end (POST_MERGE_SKIP_SAME_TREE=1)"
+log "post-merge check: $([[ $POST_MERGE -eq 1 ]] && echo "on${pm_every_note} — ${POST_MERGE_CMD}${POST_MERGE_RETRY_CMD:+ (retry once on failure: ${POST_MERGE_RETRY_CMD})}${pm_skip_note}" || echo "off")"
 if [[ -n "$PM_PENDING" ]]; then
   log warn "post-merge check: $(pm_count) merged ticket$([[ "$(pm_count)" -eq 1 ]] || echo s) from an earlier run not checked yet ($(pm_list)) — $([[ $POST_MERGE -eq 1 ]] && echo "the next check covers them" || echo "left for a run with the check on")"
 elif [[ -n "$PM_SPEC_COMPLETE" ]]; then   # 지난 실행의 스펙 끝 검증이 실패해 멈춤(#34) — 대상이 없어도 루프 끝에 돈다
