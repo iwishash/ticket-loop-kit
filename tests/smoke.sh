@@ -540,6 +540,21 @@ for v in IDLE_STRIKES IDLE_RECHECK_SEC BACKGROUND_WAIT_SEC BACKGROUND_WAIT_REGEX
 done
 echo "ok  idle 대기 설정(IDLE_STRIKES·IDLE_RECHECK_SEC·BACKGROUND_WAIT_SEC·BACKGROUND_WAIT_REGEX)을 환경변수·loop.env 로 바꿈(#69)"
 
+# 사용량 한도 대기 상한(#12): 기본 10800초(3시간), 0 이면 지금처럼 바로 usage_limit 로 멈춘다. 환경변수·loop.env 로 바꾸고, 정수가 아니면 시작하지
+# 않는다(종료 코드 2)
+UC="$(grep -E '^USAGE_LIMIT_WAIT_SEC=' "$KIT/files/scripts/ticket-loop.sh")"
+uconf() { env -u USAGE_LIMIT_WAIT_SEC "$@" bash -c 'set -euo pipefail; [[ ! -f "${LOOPENV:-}" ]] || source "$LOOPENV"; eval "$1"; echo "$USAGE_LIMIT_WAIT_SEC"' _ "$UC"; }
+printf '%s\n' 'USAGE_LIMIT_WAIT_SEC="${USAGE_LIMIT_WAIT_SEC:-7200}"' > "$T/ul-loop.env"
+[[ "$(uconf)" == 10800 && "$(uconf USAGE_LIMIT_WAIT_SEC=0)" == 0 && "$(uconf LOOPENV="$T/ul-loop.env")" == 7200 && "$(uconf LOOPENV="$T/ul-loop.env" USAGE_LIMIT_WAIT_SEC=60)" == 60 ]] \
+  || fail "USAGE_LIMIT_WAIT_SEC 기본값·환경변수·loop.env: $(uconf) $(uconf LOOPENV="$T/ul-loop.env")"
+for v in USAGE_LIMIT_WAIT_SEC=-1 USAGE_LIMIT_WAIT_SEC=3h; do
+  rc=0; out="$(cd "$T" && env "$v" bash scripts/ticket-loop.sh --dry-run 2>&1)" || rc=$?
+  [[ $rc -eq 2 && "$out" == "USAGE_LIMIT_WAIT_SEC must be 0 or a positive integer (got '${v#*=}')" ]] || fail "$v 인데 시작함(rc=$rc): $out"
+done
+grep -q "^#   USAGE_LIMIT_WAIT_SEC " "$KIT/files/scripts/ticket-loop.sh" || fail "루프 스크립트 머리의 환경변수 목록에 USAGE_LIMIT_WAIT_SEC 가 없음"
+for f in docs/loop.md docs/loop.ko.md docs/stops.md docs/stops.ko.md docs/guide.html files/.agents/skills/loop-triage/SKILL.md; do grep -q USAGE_LIMIT_WAIT_SEC <(sed '/<h3>D\./,$d' "$KIT/$f") || fail "$f 에 USAGE_LIMIT_WAIT_SEC 가 없음"; done
+echo "ok  사용량 한도 대기 상한(USAGE_LIMIT_WAIT_SEC)을 환경변수·loop.env 로 바꿈(#12)"
+
 # tmux 백엔드: 가짜 tmux 로 함수를 부르고, 훅 스크립트가 Claude Code(stdin)·Codex(인자) 페이로드를 상태 파일로 옮기는지, 기동 명령에 훅이 붙는지 본다.
 # 실제 tmux 3.8 + Claude Code 로는 손으로 확인했다(초기 프롬프트 인자 → running, 응답 끝 → idle, send-keys 제출 → running→idle, /exit → exited)
 cat > "$F/tmux" <<'SH'
@@ -1037,7 +1052,7 @@ sed -n '/^# ---------- 병합 뒤 검증 ----------/,/^# ---------- 티켓 기�
 grep -q '^run_post_merge() {' "$P/fn.sh" || fail "run_post_merge 를 찾지 못함"
 sed -n '/^abs_path() /p' "$KIT/files/scripts/ticket-loop.sh" >> "$P/fn.sh"
 sed -n '/^bg_wait() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" >> "$P/fn.sh"   # 검증 명령은 bg_wait 로 돈다
-sed -n '/^PH_NAME=/p; /^phase() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" >> "$P/fn.sh"   # 검증 명령이 도는 시간을 센다
+sed -n '/^PH_NAME=/p; /^phase() {/,/^}/p; /^limit_wait_sec() /p' "$KIT/files/scripts/ticket-loop.sh" >> "$P/fn.sh"   # 검증 명령이 도는 시간을 센다
 grep -q '^abs_path() ' "$P/fn.sh" && grep -q '^bg_wait() ' "$P/fn.sh" && grep -q '^phase() {' "$P/fn.sh" || fail "abs_path·bg_wait·phase 를 찾지 못함"
 postmerge_case() {  # $1 POST_MERGE_CMD, $2 LOG_FILE(상대), $3 기대(pass|fail), [$4 POST_MERGE_RETRY_CMD, $5 source 뒤 덧붙일 설정] → 출력(stderr 포함)
   rm -f "$P/repo/.ticket-loop/post-merge-7-retry.log"
@@ -1263,7 +1278,7 @@ pmw_commit() { [[ -z "${2:-}" ]] || touch "$W/repo/$2"; git -C "$W/repo" add -A;
 C0="$(pmw_commit init)"; C1="$(pmw_commit 'merge #11' a)"; C2="$(pmw_commit 'merge #12' b)"; C3="$(pmw_commit 'merge #13' broken)"; C4="$(pmw_commit 'merge #14' c)"
 git -C "$W/repo" push -q origin HEAD:main 2>/dev/null; git -C "$W/repo" fetch -q origin
 sed -n '/^# ---------- 병합 뒤 검증 ----------/,/^# ---------- 티켓 기록 · 스펙 리포트 ----------/p' "$KIT/files/scripts/ticket-loop.sh" > "$W/fn.sh"
-sed -n '/^abs_path() /p; /^bg_wait() {/,/^}/p; /^PH_NAME=/p; /^phase() {/,/^}/p; /^pick_next_targets() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" >> "$W/fn.sh"
+sed -n '/^abs_path() /p; /^bg_wait() {/,/^}/p; /^PH_NAME=/p; /^phase() {/,/^}/p; /^limit_wait_sec() /p; /^pick_next_targets() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" >> "$W/fn.sh"
 for f in pm_count pm_list pm_cover pm_of pm_save pm_load pm_add pm_spec_closed pm_passed pm_due pm_exec pm_probe pm_describe pm_bisect pm_window_json post_merge_recover pm_flush_end; do
   grep -q "^${f}() {" "$W/fn.sh" || fail "병합 뒤 검증 절에 ${f} 가 없음"
 done
@@ -2574,8 +2589,8 @@ for f in wait_for_pr idle_fp_add bg_wait pr_settle repair session_active_recentl
   sed -n "/^${f}() {/,/^}/p" "$KIT/files/scripts/ticket-loop.sh" >> "$W/fn.sh"
   grep -q "^${f}() " "$W/fn.sh" || fail "${f} 를 찾지 못함"
 done
-sed -n '/^idle_fp_count() /p; /^ci_run_sec() {/,/^}/p; /^claude_project_dir() /p; /^terminal_lost_note() /p' "$KIT/files/scripts/ticket-loop.sh" >> "$W/fn.sh"
-grep -q '^idle_fp_count() ' "$W/fn.sh" && grep -q '^ci_run_sec() ' "$W/fn.sh" && grep -q '^claude_project_dir() ' "$W/fn.sh" && grep -q '^terminal_lost_note() ' "$W/fn.sh" || fail "idle_fp_count·ci_run_sec·claude_project_dir·terminal_lost_note 를 찾지 못함"
+sed -n '/^idle_fp_count() /p; /^ci_run_sec() {/,/^}/p; /^claude_project_dir() /p; /^terminal_lost_note() /p; /^fmt_dur() /p' "$KIT/files/scripts/ticket-loop.sh" >> "$W/fn.sh"
+grep -q '^idle_fp_count() ' "$W/fn.sh" && grep -q '^ci_run_sec() ' "$W/fn.sh" && grep -q '^claude_project_dir() ' "$W/fn.sh" && grep -q '^terminal_lost_note() ' "$W/fn.sh" && grep -q '^fmt_dur() ' "$W/fn.sh" || fail "idle_fp_count·ci_run_sec·claude_project_dir·terminal_lost_note·fmt_dur 를 찾지 못함"
 echo 'reach_reset() { :; }   # 백엔드 절의 것 — 이 검사들은 응답 없음 상태를 쓰지 않는다(터미널 끊김 사유 검사는 백엔드 절을 덧씌운다)' >> "$W/fn.sh"
 sed -n '/^# ----- 화면 분류 -----/,/^# ----- 화면 분류 끝 -----/p' "$KIT/files/scripts/ticket-loop.sh" >> "$W/fn.sh"   # 세 대기가 부르는 screen_check(#10)
 grep -q '^screen_kind() {' "$W/fn.sh" && grep -q '^screen_check() {' "$W/fn.sh" && grep -q '^screen_stop_check() {' "$W/fn.sh" || fail "화면 분류 블록을 찾지 못함"
@@ -2812,7 +2827,7 @@ repair_case() {  # $1 수리 뒤 head(공백으로 가른 차례, 마지막 값�
 [[ "$(repair_case aaa1111 "" 0)" == "0|3" ]] || fail "repair: 새 커밋 없는 idle 을 IDLE_STRIKES 번 보고 끝내지 않음: $(repair_case aaa1111 "" 0)"
 [[ "$(repair_case "aaa1111 bbb2222" "" 0)" == "0|1" ]] || fail "repair: 묵은 idle 뒤 들어온 커밋으로 끝내지 않음(#251): $(repair_case "aaa1111 bbb2222" "" 0)"
 [[ "$(repair_case aaa1111 "" 0 "s1 s2")" == "0|4" ]] || fail "repair: 화면이 바뀌면 idle 을 처음부터 세야: $(repair_case aaa1111 "" 0 "s1 s2")"
-grep -q 'repair "${handle}" "PR #${pr} 이 ${BASE_BRANCH}과 충돌한다.* "$deadline" "${pr}"' "$KIT/files/scripts/ticket-loop.sh" \
+grep -q 'repair "${handle}" "PR #${pr} 이 ${BASE_BRANCH}과 충돌한다.* "$(ticket_deadline)" "${pr}"' "$KIT/files/scripts/ticket-loop.sh" \
   && grep -q 'repair "${handle}" "$prompt" "$deadline" "${pr}"' "$KIT/files/scripts/ticket-loop.sh" \
   && grep -q 'prompt="PR #${pr} 의 CI가 실패했다' "$KIT/files/scripts/ticket-loop.sh" || fail "수리 두 곳이 PR 번호를 넘기지 않음"
 echo "ok  수리 끝 알아채기(idle 없이 새 커밋, 새 커밋 없는 idle 은 연달아 볼 때만)"
@@ -2912,7 +2927,7 @@ screen_case() {
     open_pr_for() { :; }; pr_created_epoch() { :; }; pr_settle() { :; }
     if [[ -n "${ACTIVE_AT:-}" ]]; then session_active_recently() { SESSION_LOG_AGE=1; [[ " $ACTIVE_AT " == *" $(cat "$SC/icnt") "* ]]; }; fi
     if [[ "$MODE" == claude ]]; then USAGE_LIMIT_REGEX="$UL_RE"; PERMISSION_PROMPT_REGEX="Do you want to proceed\\?"; BACKGROUND_WAIT_REGEX="$BG_RE"; else USAGE_LIMIT_REGEX=""; PERMISSION_PROMPT_REGEX=""; BACKGROUND_WAIT_REGEX=""; fi
-    BACKGROUND_WAIT_SEC="$BG_SEC"
+    BACKGROUND_WAIT_SEC="$BG_SEC"; USAGE_LIMIT_WAIT_SEC="${UL_WAIT:-0}"; notify() { :; }   # 한도 대기(#12)는 끈 채 — 지금과 같은 경로(아래 #12 검사가 켠다)
     AGENT="$MODE"; WT_PATH=""; PROGRESS_SEC=0; IDLE_WAIT_MS=1; STARTUP_GRACE_SEC=0; IDLE_RECHECK_SEC=0; IDLE_STRIKES=3; SESSION_LOG_FRESH_SEC=30; PROMPT_STALL_SEC="$STALL"
     IDLE_FP_FILE="$(mktemp)"; WAIT_STOP_FILE="$SC/stop"; rc=0
     bg_wait wait_for_pr 7 h $(( $(date +%s) + 660 )) > out || rc=$?
@@ -2979,6 +2994,7 @@ screen_wait_case() {
     terminal_tail() { local c; c="$(cat "$SC/icnt")"; if [[ -n "$SWITCH_AT" && $c -ge $SWITCH_AT ]]; then printf "%s\n" "$SCREEN_B"; else printf "%s\n" "$SCREEN_A"; fi; }; pr_head_sha() { echo aaa1111; }; verdict_written() { return 1; }; die() { echo "die $*"; exit 9; }
     if [[ -n "${ACTIVE_AT:-}" ]]; then session_active_recently() { SESSION_LOG_AGE=1; [[ " $ACTIVE_AT " == *" $(cat "$SC/icnt") "* ]]; }; fi
     USAGE_LIMIT_REGEX="$UL_RE"; PERMISSION_PROMPT_REGEX="Do you want to proceed\\?"; PROMPT_STALL_SEC=300; BACKGROUND_WAIT_REGEX="$BG_RE"; BACKGROUND_WAIT_SEC="$BG_SEC"
+    USAGE_LIMIT_WAIT_SEC="${UL_WAIT:-0}"; notify() { echo "$*" >> "$SC/log"; }
     AGENT=claude; WT_PATH=""; PROGRESS_SEC=0; REPAIR_SETTLE_SEC=0; CUR_N=7; BACKEND_NAME=x; STARTUP_GRACE_SEC=0; IDLE_RECHECK_SEC=0; IDLE_STRIKES=3; SESSION_LOG_FRESH_SEC=30
     WAIT_STOP_FILE="$SC/stop"; rc=0
     case "$WHICH" in
@@ -2992,6 +3008,8 @@ out="$(screen_wait_case repair all "$LIMIT_A")"; [[ "$out" == "0|usage_limit|wor
 out="$(screen_wait_case repair "" "$PROMPT_S")"; [[ "$out" == "0|worker_no_pr|worker is waiting at a confirmation prompt: Do you want to proceed? (screen unchanged for 300s)|0" ]] || fail "repair: idle 없이 확인 창: $out"
 out="$(screen_wait_case repair all "$WORK_S")"; [[ "$out" == "0|||3" ]] || fail "repair: 보통 화면이면 전처럼 strike: $out (기대 0|||3)"
 out="$(screen_wait_case verdict all "$LIMIT_A")"; [[ "$out" == "1|usage_limit|triage session hit the usage limit: You've reached your Fable limit · resets 3pm (Asia/Seoul)|0" ]] || fail "wait_for_verdict: idle + 한도 문구: $out"
+out="$(UL_WAIT=10800 screen_wait_case verdict all "$LIMIT_A")"; [[ "$out" == "1|usage_limit|triage session hit the usage limit: You've reached your Fable limit · resets 3pm (Asia/Seoul)|0" ]] && ! grep -q 'waiting' "$SC/log" \
+  || fail "wait_for_verdict: USAGE_LIMIT_WAIT_SEC 를 켜도 수습 세션은 기다리지 않고 바로 usage_limit 여야(#12): $out"
 out="$(screen_wait_case verdict "" "$PROMPT_S")"; [[ "$out" == "1|worker_no_pr|triage session is waiting at a confirmation prompt: Do you want to proceed? (screen unchanged for 300s)|0" ]] || fail "wait_for_verdict: idle 없이 확인 창: $out"
 out="$(screen_wait_case verdict all "$WORK_S")"; [[ "$out" == "1|||3" ]] || fail "wait_for_verdict: 보통 화면이면 전처럼 strike: $out (기대 1|||3)"
 # #69: 두 대기도 백그라운드 대기 가드 — 상한 전에는 strike 없이 제한 시간까지, 상한을 넘기면 strike 세 번, 화면이 바뀌거나 워커가 다시 일하면 처음부터
@@ -3031,7 +3049,8 @@ out="$(cd "$W" && bash -c 'set -euo pipefail; source fn.sh; n=7; BRANCH_PREFIX=i
   || fail "worker_no_pr 사유에 루프 밖 PR 안내가 없음: $out"
 # 배선: 세 대기가 screen_check 를 idle 바퀴(세션 기록 가드 뒤)와 타임아웃 바퀴 양쪽에서 부르고, 호출부 세 곳(PR 없이 멈춤·충돌 수리·CI 수리)이
 # screen_stop_check 를 본다. 프리셋: claude 는 두 정규식 기본값, codex·그 외는 빈 값. 상수 PROMPT_STALL_SEC=300. 수습 대상 판정에 usage_limit 없음
-[[ "$(grep -c '! screen_check "${handle}" worker 1 || return' "$KIT/files/scripts/ticket-loop.sh")" == 2 && "$(grep -c '! screen_check "${handle}" worker 0 || return' "$KIT/files/scripts/ticket-loop.sh")" == 2 \
+[[ "$(grep -c 'sc=0; screen_check "${handle}" worker 1 "${n}" pr || sc=$?' "$KIT/files/scripts/ticket-loop.sh")" == 1 && "$(grep -c 'sc=0; screen_check "${handle}" worker 1 "${CUR_N}" || sc=$?' "$KIT/files/scripts/ticket-loop.sh")" == 1 \
+  && "$(grep -c '! screen_check "${handle}" worker 0 || return' "$KIT/files/scripts/ticket-loop.sh")" == 2 \
   && "$(grep -c '! screen_check "$handle" "triage session" [01] || return 1' "$KIT/files/scripts/ticket-loop.sh")" == 2 ]] || fail "세 대기가 screen_check 를 idle·타임아웃 양쪽에서 부르지 않음"
 grep -q '^    screen_stop_check "${n}"   # 사용량 한도' <(sed -n '/^run_ticket() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh") \
   && [[ "$(grep -c 'screen_stop_check "${n}" " while repairing PR #${pr}"' "$KIT/files/scripts/ticket-loop.sh")" == 2 ]] || fail "호출부 세 곳이 screen_stop_check 를 보지 않음"
@@ -3046,6 +3065,89 @@ grep -q '포그라운드' "$KIT/templates/.ticket-loop/worker-rules.md" && grep 
 grep -q '`usage_limit`' "$KIT/files/.agents/skills/loop-triage/SKILL.md" || fail "loop-triage 스킬 종류 표에 usage_limit 가 없음"
 ! grep -q 'USAGE_LIMIT_REGEX\|PERMISSION_PROMPT_REGEX' "$KIT/files/.agents/skills/setup-ticket-loop/SKILL.md" || fail "setup-ticket-loop 결정 표에 화면 분류 정규식을 넣지 않기로 했다"
 echo "ok  strike 전 화면 분류(#10 — 사용량 한도는 수습 없이 usage_limit, 확인 창 PROMPT_STALL_SEC 체류는 idle 없이도 worker_no_pr, 빈 정규식은 전처럼, 백그라운드 셸 대기는 BACKGROUND_WAIT_SEC 까지 strike 아님 #69)"
+
+# #12: 사용량 한도에 걸린 워커는 멈추지 않고 USAGE_LIMIT_WAIT_SEC 까지 기다린다 — Claude Code 는 재설정 시각에 스스로 이어 간다(#52 실측).
+# 대기 간격(idle_wait_ms — 여기서는 60초)마다 화면을 다시 보고, 한도 문구가 화면 끝에서 사라지거나 세션 기록이 갱신되거나 PR 이 열리면 평소
+# 흐름으로 돌아간다(strike 0 부터). 상한을 넘기면 usage_limit 로 멈추고 사유에 기다린 시간을 붙인다. 기다린 초는 LIMIT_WAIT_FILE 로 부모에
+# 넘어가(대기 함수는 서브셸에서 돈다) 마감을 그만큼 민다. 시계는 가짜다 — terminal_idle 한 번에 60초, sleep N 은 N초
+LW="$W/lw"; rm -rf "$LW"; mkdir -p "$LW"
+# $1 어느 대기(pr | repair), $2 USAGE_LIMIT_WAIT_SEC, $3 한도 화면이 평소로 돌아오는 시각(빈 값이면 안 돌아옴 — 그 뒤 워커는 일하는 중),
+# 환경변수 PR_AT(PR 이 열리는 시각), ACTIVE_FROM(세션 기록이 갱신되기 시작하는 시각), DL(대기에 준 마감, 시작 기준 초 — 기본 600),
+# PRIOR(이 티켓에서 앞서 기다린 초)
+# → "종료 코드|종류|사유|PR|부모가 읽은 기다린 초|끝난 시각" (로그 $LW/log, 경고 $LW/warns, 알림 $LW/notify)
+limit_case() {
+  (cd "$W" && LW="$LW" WHICH="$1" CAP="$2" BACK_AT="${3:-}" UL_RE="$CLAUDE_UL_RE" BG_RE="$CLAUDE_BG_RE" LIMIT_S="$LIMIT_A" WORK_S="$WORK_S" bash -c '
+    set -euo pipefail
+    echo 0 > "$LW/clock"; : > "$LW/warns"; : > "$LW/stop"; : > "$LW/log"; : > "$LW/notify"; : > "$LW/out"
+    source fn.sh
+    now() { cat "$LW/clock"; }
+    back() { [[ -n "$BACK_AT" && $(now) -ge $BACK_AT ]]; }
+    date() { if [[ "${1:-}" == +%s ]]; then echo $(( 1700000000 + $(now) )); else command date "$@"; fi; }
+    sleep() { echo $(( $(now) + $1 )) > "$LW/clock"; }
+    log() { local l=""; case "${1:-}" in title|step|ok|warn|err) [[ $# -lt 2 ]] || { l="$1"; shift; } ;; esac
+      if [[ "$l" == warn ]]; then echo "$*" >> "$LW/warns"; else echo "$*" >> "$LW/log"; fi; }
+    notify() { printf "%s|%s|%s\n" "$1" "$2" "${3:-}" >> "$LW/notify"; }
+    idle_wait_ms() { echo 60000; }; send_prompt() { :; }; progress_check() { :; }; progress_dirty() { :; }; pr_settle() { :; }
+    terminal_idle() { echo $(( $(now) + 60 )) > "$LW/clock"; ! back; }   # 한도 화면 동안 idle, 돌아온 뒤에는 일하는 중
+    terminal_tail() { if back; then printf "%s\n" "$WORK_S"; else printf "%s\n" "$LIMIT_S"; fi; }
+    open_pr_for() { [[ -z "${PR_AT:-}" || $(now) -lt $PR_AT ]] || echo 77; }
+    pr_created_epoch() { date +%s; }; pr_head_sha() { echo aaa1111; }
+    session_active_recently() { SESSION_LOG_AGE=1; [[ -n "${ACTIVE_FROM:-}" && $(now) -ge $ACTIVE_FROM ]]; }
+    USAGE_LIMIT_REGEX="$UL_RE"; PERMISSION_PROMPT_REGEX="Do you want to proceed\\?"; PROMPT_STALL_SEC=300; BACKGROUND_WAIT_REGEX="$BG_RE"; BACKGROUND_WAIT_SEC=900
+    USAGE_LIMIT_WAIT_SEC="$CAP"; AGENT=claude; WT_PATH=""; PROGRESS_SEC=0; REPAIR_SETTLE_SEC=300; CUR_N=7; BACKEND_NAME=x
+    STARTUP_GRACE_SEC=0; IDLE_RECHECK_SEC=30; IDLE_STRIKES=3; SESSION_LOG_FRESH_SEC=30
+    IDLE_FP_FILE="$(mktemp)"; LIMIT_WAIT_FILE="$(mktemp)"; WAIT_STOP_FILE="$LW/stop"; rc=0
+    [[ -z "${PRIOR:-}" ]] || echo "$PRIOR" >> "$LIMIT_WAIT_FILE"   # 이 티켓에서 앞서 기다린 초
+    case "$WHICH" in
+      pr) bg_wait wait_for_pr 7 h $(( $(date +%s) + ${DL:-600} )) > "$LW/out" || rc=$? ;;
+      repair) repair h "고쳐라" $(( $(date +%s) + ${DL:-600} )) 77 || rc=$? ;;
+    esac
+    wait_stop_read
+    echo "$rc|$WAIT_STOP_KIND|$WAIT_STOP_REASON|$(cat "$LW/out")|$(limit_wait_sec)|$(now)"; rm -f "$IDLE_FP_FILE" "$LIMIT_WAIT_FILE"')
+}
+LW_LINE="You've reached your Fable limit · resets 3pm (Asia/Seoul)"
+lw_started() { grep -cxF "#7: worker hit the usage limit (${LW_LINE}) — waiting up to $1 for it to resume" "$LW/warns" || true; }
+# 1) 기다림 → 한도가 풀려(화면이 평소로) 워커가 이어 감 → PR. 한도는 t=90 에 잡혀 t=3630 에 풀린다(3540초). 마감(600초)은 그만큼 밀려 PR(t=4000)을 받는다
+out="$(PR_AT=4000 limit_case pr 10800 3600)"
+[[ "$out" == "0|||77|3540|4050" && "$(lw_started 3h)" == 1 ]] || fail "한도 대기 뒤 이어 간 워커의 PR 을 받아야(마감은 기다린 만큼 밀림): $out $(cat "$LW/warns")"
+[[ "$(cat "$LW/notify")" == "Ticket loop waiting — usage limit|#7: worker hit the usage limit (${LW_LINE}) — waiting up to 3h for it to resume|wait" ]] || fail "한도 대기 시작 알림: $(cat "$LW/notify")"
+grep -qxF "#7: the worker resumed after 59m of the usage-limit wait (the limit message left the screen) — back to the usual wait" "$LW/log" || fail "이어 간 로그 줄: $(cat "$LW/log")"
+! grep -q 'worker idle, no PR' "$LW/warns" || fail "한도 대기 중·뒤에 idle strike 를 셈: $(cat "$LW/warns")"
+# 같은 대기를 마감 밀기 없이 했다면 t=3630 에 타임아웃(2)이다 — 위 기대값이 마감 밀기를 가른다
+out="$(PR_AT=4000 limit_case pr 0 3600)"; [[ "$out" == "1|usage_limit|worker hit the usage limit: ${LW_LINE}||0|90" && ! -s "$LW/notify" ]] || fail "USAGE_LIMIT_WAIT_SEC=0 이면 지금처럼 바로 usage_limit 여야: $out"
+# 2) 상한을 넘기면 usage_limit(수습 없음 — 호출부 screen_stop_check)로 멈추고 사유에 기다린 시간이 들어간다
+out="$(limit_case pr 300)"; [[ "$out" == "1|usage_limit|worker hit the usage limit: ${LW_LINE} (waited 5m)||300|390" && "$(lw_started 5m)" == 1 ]] || fail "상한을 넘긴 한도 대기: $out"
+# 상한은 티켓 전체에 한 번이다 — 앞서 기다린 초가 있으면 남은 만큼만 기다리고, 다 썼으면 기다리지 않는다. 사유의 시간은 티켓 전체다.
+# 이어 감 신호가 거짓이어도(한도 줄이 잠깐 밀려남 등) 대기마다 상한·마감 밀기가 처음부터 시작되어 티켓이 끝없이 머물지 않게
+out="$(PRIOR=240 limit_case pr 300)"; [[ "$out" == "1|usage_limit|worker hit the usage limit: ${LW_LINE} (waited 5m)||300|150" && "$(lw_started 1m)" == 1 ]] || fail "앞서 기다린 초를 상한에 더하지 않음: $out $(cat "$LW/warns")"
+out="$(PRIOR=300 limit_case pr 300)"; [[ "$out" == "1|usage_limit|worker hit the usage limit: ${LW_LINE} (waited 5m)||300|90" && ! -s "$LW/notify" ]] || fail "상한을 다 쓴 티켓이 또 기다림: $out"
+# 3) 세션 기록이 갱신되면(화면에 한도 문구가 남아도) 이어 간 것이다 — 그 뒤 마감도 밀린다(600 + 960, 바퀴마다 120초라 1650 에 끝)
+out="$(ACTIVE_FROM=1000 limit_case pr 10800)"; [[ "$out" == "2||||960|1650" ]] || fail "세션 기록 갱신으로 이어 간 경우: $out"
+grep -qF "resumed after 16m of the usage-limit wait (the session log was written 1s ago)" "$LW/log" || fail "세션 기록으로 이어 간 로그 줄: $(cat "$LW/log")"
+# 4) 기다리는 중 PR 이 열리면 끝 — 바로 PR 을 받는다
+out="$(PR_AT=500 limit_case pr 10800)"; [[ "$out" == "0|||77|420|510" ]] && grep -qF "(a PR opened)" "$LW/log" || fail "한도 대기 중 열린 PR: $out $(cat "$LW/log")"
+# 5) 수리 대기(repair)도 같은 경로 — 이어 간 뒤 새 커밋이 없으면 밀린 마감(600 + 3540)에 끝난다. 상한을 넘기면 usage_limit
+out="$(limit_case repair 10800 3600)"; [[ "$out" == "1||||3540|4140" && "$(lw_started 3h)" == 1 ]] || fail "수리 대기 중 한도 → 이어 감 → 밀린 마감: $out"
+out="$(limit_case repair 300)"; [[ "$out" == "0|usage_limit|worker hit the usage limit: ${LW_LINE} (waited 5m)||300|360" ]] || fail "수리 대기 중 한도 상한: $out"
+# 기다린 초는 단계 합에서 빠진다(phase — 리포트의 구현·수리 몫이 늘어 보이지 않게) — 열린 단계 동안 쌓인 만큼
+out="$(cd "$W" && bash -c 'set -euo pipefail; source fn.sh; eval "$(sed -n "/^PH_NAME=/p; /^phase() {/,/^}/p" "$1")"
+  LIMIT_WAIT_FILE="$(mktemp)"; PH_AT=1000; PH_WAITED=0
+  phase impl 1000; limit_wait_add 300; phase "" 2000; phase repair 2000; phase "" 2500; limit_wait_add 60; phase ci 2500; phase "" 2600
+  echo "$PH_IMPL $PH_REPAIR $PH_CI $(limit_wait_sec)"; rm -f "$LIMIT_WAIT_FILE"' _ "$KIT/files/scripts/ticket-loop.sh")"
+[[ "$out" == "700 500 100 360" ]] || fail "한도 대기 시간이 단계 합에서 빠지지 않음(열린 단계 동안 쌓인 것만): $out (기대 700 500 100 360)"
+# 티켓 마감 = 시작 + TICKET_TIMEOUT_SEC + 기다린 초. run_ticket 은 대기마다 그 값을 넘기고, 타임아웃 사유에 기다린 시간을 적는다
+out="$(cd "$W" && bash -c 'set -euo pipefail; source fn.sh; eval "$(sed -n "/^ticket_deadline() /p; /^limit_wait_note() /p" "$1")"
+  CUR_STARTED=1000; TICKET_TIMEOUT_SEC=14400; LIMIT_WAIT_FILE="$(mktemp)"; a="$(ticket_deadline)|$(limit_wait_note)"
+  limit_wait_add 3600; limit_wait_add 1500; echo "$a $(ticket_deadline)|$(limit_wait_note)"; rm -f "$LIMIT_WAIT_FILE"' _ "$KIT/files/scripts/ticket-loop.sh")"
+[[ "$out" == "15400| 20500| + 1h 25m waiting for the usage limit" ]] || fail "ticket_deadline·limit_wait_note: $out"
+rt="$(sed -n '/^run_ticket() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh")"
+grep -qF 'bg_wait wait_for_pr "${n}" "${handle}" "$(ticket_deadline)"' <<<"$rt" && grep -qF '"$(ticket_deadline)" "${pr}"' <<<"$rt" \
+  && grep -qF 'repair_ci "${n}" "${pr}" "${handle}" "$(ticket_deadline)"' <<<"$rt" \
+  && ! grep -q 'local deadline=' <<<"$rt" && grep -qF 'ticket timed out (${TICKET_TIMEOUT_SEC}s$(limit_wait_note))' <<<"$rt" \
+  && grep -qF 'LIMIT_WAIT_FILE="$(mktemp' <<<"$rt" || fail "run_ticket 이 대기마다 ticket_deadline 을 넘기지 않거나 기다린 초 파일을 만들지 않음"
+grep -qF -- '--argjson limitwait "$(limit_wait_sec)"' "$KIT/files/scripts/ticket-loop.sh" && grep -qF '{usage_limit_wait_sec: $limitwait}' "$KIT/files/scripts/ticket-loop.sh" \
+  || fail "티켓 기록에 usage_limit_wait_sec 가 없음"
+echo "ok  사용량 한도는 USAGE_LIMIT_WAIT_SEC 까지 기다려 이어 감(#12 — PR·수리 대기, 화면·세션 기록·PR 로 이어 감을 알아챔, 상한·0, 마감 밀기, 단계 합에서 뺌)"
 
 # 터미널에 닿지 못해 멈출 때(#61): 사유가 원인(앱이 N초 응답하지 않음·앱 없음·터미널 없음)을 가르고, 워커가 루프 밖에서 PR 을 열 수 있으니 다시
 # 돌리기 전에 보라는 안내를 싣는다. 앱이 살아 있는데 "app closed?"라고 추측하지 않는다. 수리 대기(repair)는 진짜로 돌려 die 문장을 고정한다 —
@@ -3101,7 +3203,7 @@ rci_case() {  # $1 수리 뒤 head(수리 전은 aaa1111), $2 ci_passed 종료 �
 [[ "$(rci_case aaa1111 0)" == "0|1|1|repair _ ci _" ]] || fail "repair_ci: 새 커밋 없이 CI 가 통과(재실행만 한 수리)했는데 계속하지 않음(#258): $(rci_case aaa1111 0)"
 [[ "$(rci_case aaa1111 1)" == "1|1|1|repair _ ci _" ]] || fail "repair_ci: 새 커밋도 없고 CI 도 실패인데 멈춤(1)이 아님: $(rci_case aaa1111 1)"
 out="$(rci_case aaa1111 0 1 || true)"; [[ "$out" == "die #7: timed out while repairing CI" ]] || fail "repair_ci: 수리 제한 시간이면 멈춰야: $out"
-grep -q 'if ! repair_ci "${n}" "${pr}" "${handle}" "$deadline"; then' "$KIT/files/scripts/ticket-loop.sh" \
+grep -qF 'if ! repair_ci "${n}" "${pr}" "${handle}" "$(ticket_deadline)"; then' "$KIT/files/scripts/ticket-loop.sh" \
   && grep -qF 'reason="#${n}: no new commit was pushed after the repair, and CI still fails"' "$KIT/files/scripts/ticket-loop.sh" \
   || fail "CI 수리 호출부가 repair_ci 의 1 에서만 멈추지 않음"
 ! grep -q 'before="$(pr_head_sha "${pr}")"' <(sed -n '/^run_ticket() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh") || fail "run_ticket 이 아직 head 비교만으로 수리 결과를 가른다"
@@ -3132,7 +3234,7 @@ grep -qE '^PR #587: GitHub reports it created at [0-9]+, 3[56][0-9]{2}s from now
 echo "ok  PR 생성 시각이 지금보다 늦으면 지금으로 자름(1분 넘으면 경고 — #44)"
 
 # 기록: PR 을 알아채기까지(pr_pickup_sec) — 값이 있을 때만
-sed -n '/^idle_fp_count() /p; /^record_ticket() {/,/^}/p; /^PH_NAME=/p; /^phase() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" > "$W/rec.sh"
+sed -n '/^idle_fp_count() /p; /^record_ticket() {/,/^}/p; /^PH_NAME=/p; /^phase() {/,/^}/p; /^limit_wait_sec() /p' "$KIT/files/scripts/ticket-loop.sh" > "$W/rec.sh"
 sed -n '/^claude_project_dir() /p; /^ticket_session_dirs() {/,/^}/p; /^session_tokens() {/,/^}/p; /^report_tokens() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" >> "$W/rec.sh"
 grep -q '^session_tokens() {' "$W/rec.sh" && grep -q '^report_tokens() {' "$W/rec.sh" || fail "토큰 함수(session_tokens·report_tokens)를 찾지 못함"
 rec_case() {  # $1 CUR_PICKUP_SEC, [$2 source 뒤 덧붙일 설정] → 기록 한 줄
@@ -3156,6 +3258,9 @@ rec_case() {  # $1 CUR_PICKUP_SEC, [$2 source 뒤 덧붙일 설정] → 기록 �
    && "$(rec_case "" 'POST_MERGE_RESULT="deferred (1/4 pending)"; POST_MERGE_WHY=; POST_MERGE_SPEC_COMPLETE=' | jq -c '[has("post_merge_why"), has("post_merge_spec_complete")]')" == '[false,false]' ]] \
   || fail "기록의 병합 뒤 검증 env: $(rec_case "" 'POST_MERGE_RESULT="passed in 5s"; POST_MERGE_WHY=every; POST_MERGE_SPEC_COMPLETE="40 41"')"
 grep -q 'summary: wall-clock .*PR #${pr}${CUR_PICKUP_SEC:+ (picked up after ${CUR_PICKUP_SEC}s)}' "$KIT/files/scripts/ticket-loop.sh" || fail "요약 줄에 PR 을 알아채기까지가 없음"
+# 사용량 한도를 기다린 초(#12) — 기다렸을 때만 usage_limit_wait_sec
+[[ "$(rec_case "" 'LIMIT_WAIT_FILE="$(mktemp)"; echo 3540 >> "$LIMIT_WAIT_FILE"; echo 60 >> "$LIMIT_WAIT_FILE"' | jq .usage_limit_wait_sec)" == 3600 \
+   && "$(rec_case "" | jq 'has("usage_limit_wait_sec")')" == false ]] || fail "기록의 usage_limit_wait_sec: $(rec_case "" 'LIMIT_WAIT_FILE="$(mktemp)"; echo 60 >> "$LIMIT_WAIT_FILE"')"
 echo "ok  PR 을 알아채기까지(요약·기록)"
 
 # 단계별 시간(구현·수리·CI·병합 뒤 검증): phase 는 지금 단계를 닫고 새 단계를 연다. 시각을 주면 그때로(PR 생성 시각으로 구현을 닫고
@@ -3180,7 +3285,7 @@ grep -A1 '^  ensure_agent_started "${n}" "${handle}"$' <<<"$RT" | grep -qx '  ph
   && grep -A1 '^    if ci_passed "${pr}"; then$' <<<"$RT" | grep -qx '      phase ""' \
   && grep -B1 'repair "${handle}" "PR #${pr} 이 ${BASE_BRANCH}과 충돌한다' <<<"$RT" | grep -qx '      phase repair' \
   && grep -A1 '^  if \[\[ $rc -ne 0 \]\]; then$' <<<"$RT" | grep -q '^    phase ""' \
-  && grep -qxF '  PH_NAME=""; PH_AT="$started_at"; PH_IMPL=0; PH_REPAIR=0; PH_CI=0; PH_POST=0' <<<"$RT" \
+  && grep -qxF '  PH_NAME=""; PH_AT="$started_at"; PH_IMPL=0; PH_REPAIR=0; PH_CI=0; PH_POST=0; PH_WAITED=0' <<<"$RT" \
   && sed -n '/^record_ticket() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" | grep -q '^  phase ""' \
   || fail "run_ticket·record_ticket 의 단계 전환 자리가 다름"
 echo "ok  단계별 시간(구현·수리·CI·병합 뒤 검증 — phase·기록·전환 자리)"
@@ -3255,10 +3360,10 @@ jq -rn --arg prefix issue- --arg now "2026-10-12 09:00" --arg heading "사람 �
                    {"spec":40,"issue":44,"title":"T04: 넷","result":"merged","started":"2026-10-11T02:00:00Z","finished":"2026-10-11T03:01:00Z","wall_sec":3660,"repairs":0,"idle_false_positives":0,"agent":"claude","pr":52,"ci_sec":100,"post_merge":"passed on retry in 300s (first run failed in 2640s)","model":"Opus 5.5","triage":"resumed (project, fix PR #131 merged): 기대값 <열> 맞춤"},
                    {"spec":40,"issue":45,"title":"T06: 여섯","result":"stopped","reason":"수리 뒤 새 커밋 없음","started":"2026-10-12T01:00:00Z","finished":"2026-10-12T02:00:00Z","wall_sec":3600,"repairs":1,"idle_false_positives":0,"agent":"claude","pr":53,"post_merge":"skipped","model":"Opus 5.5"},
                    {"spec":40,"issue":46,"title":"T07: 일곱","result":"stopped","reason":"정리 중 예기치 않은 종료","started":"2026-10-12T03:50:00Z","finished":"2026-10-12T04:20:00Z","wall_sec":1800,"repairs":0,"idle_false_positives":0,"agent":"claude","pr":54,"ci_sec":60,"post_merge":"passed in 30s","model":"Opus 5.5"},
-                   {"spec":40,"issue":47,"title":"T08: 여덟","result":"merged","started":"2026-10-13T00:00:00Z","finished":"2026-10-13T01:30:00Z","wall_sec":5400,"impl_sec":1800,"repair_sec":300,"ci_wait_sec":420,"post_merge_sec":2700,"repairs":1,"idle_false_positives":0,"agent":"claude","pr":55,"ci_sec":400,"post_merge":"passed in 2700s","model":"Opus 5.5","tokens":{"input":2000,"output":222000,"cache_write":826000,"cache_read":83300000}},
+                   {"spec":40,"issue":47,"title":"T08: 여덟","result":"merged","started":"2026-10-13T00:00:00Z","finished":"2026-10-13T01:30:00Z","wall_sec":5400,"impl_sec":1800,"repair_sec":300,"ci_wait_sec":420,"post_merge_sec":2700,"repairs":1,"idle_false_positives":0,"usage_limit_wait_sec":3600,"agent":"claude","pr":55,"ci_sec":400,"post_merge":"passed in 2700s","model":"Opus 5.5","tokens":{"input":2000,"output":222000,"cache_write":826000,"cache_read":83300000}},
                    {"spec":40,"issue":48,"title":"T09: 아홉","result":"merged","started":"2026-10-13T02:00:00Z","finished":"2026-10-13T02:11:40Z","wall_sec":700,"impl_sec":600,"repair_sec":0,"ci_wait_sec":0,"post_merge_sec":0,"repairs":0,"idle_false_positives":0,"agent":"claude","pr":56,"ci_sec":-1,"post_merge":"skipped","model":"Opus 5.5","tokens":{"input":500,"output":900,"cache_write":0,"cache_read":0}}]' \
   "$REPORT_JQ" > "$T/report.html" || fail "스펙 리포트 jq 실패"
-for want in '<!doctype html>' '<html lang="en">' 'PR #50' 'Acceptance criteria 1/2' '>Merged<' '>Stopped<' 'Stop reason: 워커가 PR 없이 멈췄습니다' 'Opus 5.5' 'PR created→merged' 'not recorded' '1 repair · post-merge check passed</div>' '0 repairs · post-merge check failed</div>' 'post-merge check passed on retry (first run failed) · triage' 'triage resumed (project, fix PR #131 merged): 기대값 &lt;열&gt; 맞춤' 'T01: 하나'; do
+for want in '<!doctype html>' '<html lang="en">' 'PR #50' 'Acceptance criteria 1/2' '>Merged<' '>Stopped<' 'Stop reason: 워커가 PR 없이 멈췄습니다' 'Opus 5.5' 'PR created→merged' 'not recorded' '1 repair · post-merge check passed</div>' '0 repairs · post-merge check failed</div>' 'post-merge check passed on retry (first run failed) · triage' 'triage resumed (project, fix PR #131 merged): 기대값 &lt;열&gt; 맞춤' 'T01: 하나' 'waited 1h 0m for the usage limit' 'port waits, usage-limit waits and triage'; do
   grep -qF "$want" "$T/report.html" || fail "스펙 리포트에 '$want' 없음"
 done
 # head 가 정확히 issue-44 인 PR #52 는 T04 의 PR 이고(Merged 3건), 이슈 4 에는 붙지 않는다(기록도 PR 도 없는 이슈 4 는 Not started)
@@ -3404,7 +3509,7 @@ grep -q 'setup-ticket-loop' <<<"$out" && grep -q 'In Codex' <<<"$out" || fail "c
 C="$T/npx-cmux"; mkdir -p "$C"; git -C "$C" init -q -b main; git -C "$C" commit -q --allow-empty -m init
 (cd "$C" && node "$KIT/bin/ticket-loop-kit.js" init --yes --backend cmux --no-skills --no-github --no-git-credential >/dev/null) || fail "cmux 백엔드 init 실패"
 grep -qxF 'BACKEND="${BACKEND:-cmux}"' "$C/.ticket-loop/loop.env" || fail "cmux 선택이 loop.env 에 반영되지 않음"
-for l in 'IDLE_STRIKES="${IDLE_STRIKES:-3}"' 'IDLE_RECHECK_SEC="${IDLE_RECHECK_SEC:-30}"' 'BACKGROUND_WAIT_SEC="${BACKGROUND_WAIT_SEC:-900}"' 'BACKGROUND_WAIT_REGEX="${BACKGROUND_WAIT_REGEX:-[0-9]+ shells? still running}"'; do
+for l in 'IDLE_STRIKES="${IDLE_STRIKES:-3}"' 'IDLE_RECHECK_SEC="${IDLE_RECHECK_SEC:-30}"' 'BACKGROUND_WAIT_SEC="${BACKGROUND_WAIT_SEC:-900}"' 'BACKGROUND_WAIT_REGEX="${BACKGROUND_WAIT_REGEX:-[0-9]+ shells? still running}"' 'USAGE_LIMIT_WAIT_SEC="${USAGE_LIMIT_WAIT_SEC:-10800}"'; do
   grep -qxF "# $l" "$C/.ticket-loop/loop.env" || fail "새 loop.env 에 idle 대기 설정(#69) 예시 줄이 없음: $l"
   grep -qF "$l" "$KIT/files/scripts/ticket-loop.sh" || fail "loop.env 예시의 기본값이 루프 스크립트와 다름: $l"
 done

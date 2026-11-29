@@ -13,6 +13,8 @@
 
 **PR 없이 멈춤(`worker_no_pr`).** 워커가 PR 없이 `IDLE_STRIKES`번(기본 3) 연달아 idle이거나 확인 창에 머물면 멈춘다. 백그라운드 셸을 기다리며 턴을 끝낸 워커(화면에 `1 shell still running` — `BACKGROUND_WAIT_REGEX`)는 같은 화면으로 `BACKGROUND_WAIT_SEC`(기본 900초)까지 기다린 뒤에야 세기 시작한다. 멈춘 뒤에도 워커는 계속 돌아 루프 밖에서 PR을 열 수 있고, 루프는 열린 PR을 이어받지 않는다. 사유에 그 안내가 붙으니 다시 돌리기 전에 PR이 있는지 본다. 기다리는 폭은 `IDLE_STRIKES`·`IDLE_RECHECK_SEC`·`BACKGROUND_WAIT_SEC`로 바꾼다([루프 돌리기](loop.ko.md)).
 
+**사용량 한도(`usage_limit`).** 워커가 에이전트의 사용량 한도에 걸려도 바로 멈추지 않는다. Claude Code가 재설정 시각에 워커를 이어 가므로, 루프는 한 번 알리고(`Ticket loop waiting — usage limit`) `USAGE_LIMIT_WAIT_SEC`(기본 3시간)까지 워커가 이어 가기를 기다린다. 그 시간을 넘겨야 `usage_limit`로 멈춘다 — 사유에 `(waited 3h)`가 붙고 수습 세션은 띄우지 않는다. 기다린 시간은 티켓 제한 시간에 세지 않는다. `USAGE_LIMIT_WAIT_SEC=0`이면 바로 멈춘다. 수습 세션이 한도에 걸리면 기다리지 않고 바로 멈춘다.
+
 Slack 설정(컴퓨터마다 한 번):
 
 1. <https://api.slack.com/apps> → **Create New App** → **Blank app**(예전 화면의 From scratch) → 이름(예 `ticket-loop`)과 워크스페이스.
