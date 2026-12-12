@@ -13,7 +13,7 @@
 - **PR 본문 Verification.** `pr` 템플릿의 `__VERIFY__` 줄은 리뷰 반영 전 커밋의 결과라고 적게 하고, 리뷰 반영 커밋 앞에서 돌린 것(`__CHECK__`·테스트 파일, 또는 다시 돌린 `__VERIFY__`)과 결과를 줄 하나로 따로 적게 한다. 고칠 것이 없었으면 "none".
 - 스모크: 템플릿·setup 스킬이 위 규칙을 말하는지 정적으로 본다(옛 "exactly twice"·"반영 커밋 직전 1회"가 없음, `__CHECK__`, 탈출구, 반영 커밋 없음, 결정 표의 `__CHECK__` 행과 "두 번" 문장, `pr`의 두 줄). 자리 표시자를 모두 채운 설치본의 5절 검사(#5)가 `__CHECK__`도 채운다.
 - 문서: 가이드 4장 11단계의 `worker-rules.md` 예시와 "검증을 두 층으로 나누는 이유", FAQ "워커가 시간과 토큰을 너무 많이 쓴다", 부록 B의 `implement`·`pr` 예시, 개정 이력, PDF.
-- **이미 설치된 저장소: 손으로 옮겨야 한다.** 템플릿(`implement`·`pr`·`worker-rules.md`)은 없을 때만 깔리므로 키트를 올려도 바뀌지 않는다. CI가 `__VERIFY__`를 다 덮는 저장소는 키트의 `templates/`를 보고 세 파일의 해당 줄을 그 저장소의 명령으로 옮긴다 — `implement`의 검증 문단(두 문단으로 나뉜다), `worker-rules.md`의 검증 줄과 새 리뷰 반영 줄, `pr`의 Verification 두 줄. 빠른 검사 명령이 따로 없으면 타입 검사 명령을 쓴다. CI가 묶음을 다 덮지 않으면 `implement`·`worker-rules.md`는 그대로 두고 `pr`의 Verification 줄만 옮겨도 된다.
+- 이미 설치된 저장소: 손으로 옮겨야 한다. 템플릿(`implement`·`pr`·`worker-rules.md`)은 없을 때만 깔리므로 키트를 올려도 바뀌지 않는다. CI가 `__VERIFY__`를 다 덮는 저장소는 키트의 `templates/`를 보고 세 파일의 해당 줄을 그 저장소의 명령으로 옮긴다 — `implement`의 검증 문단(두 문단으로 나뉜다), `worker-rules.md`의 검증 줄과 새 리뷰 반영 줄, `pr`의 Verification 두 줄. 빠른 검사 명령이 따로 없으면 타입 검사 명령을 쓴다. CI가 묶음을 다 덮지 않으면 `implement`·`worker-rules.md`는 그대로 두고 `pr`의 Verification 줄만 옮겨도 된다.
 
 ## 0.9.36 — 2026-11-30
 

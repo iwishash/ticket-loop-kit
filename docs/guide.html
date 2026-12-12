@@ -557,7 +557,7 @@ setupAgentStartupPolicy: wait-for-setup</code></pre>
 <pre><code># 워커 규칙 (ticket-loop)
 - 검증은 두 층이다. 수시에는 타입 검사(`npm run typecheck`)와 단일 테스트 파일
   (`npm test -- &lt;파일&gt;`)만 돌린다. 전체 묶음(`npm run verify` = lint → 전체 테스트 → build)은
-  첫 커밋 직전에 1회만 돌린다. 긴 검증(전체 묶음)은 포그라운드로
+  첫 커밋 직전에 1회 돌린다. 긴 검증(전체 묶음)은 포그라운드로
   돌려 그 턴에서 결과를 읽는다 — Claude Code면 Bash `timeout`을 600000으로 준다. 백그라운드로 띄우고 턴을 끝내지 않는다.
 - 리뷰 반영 커밋 앞에서는 `npm run verify`를 다시 돌리지 않는다 — push하면 PR의 CI가 전체 묶음을 바로 돈다.
   빠른 검사(`npm run check` = lint·typecheck·format)와, 그 커밋이 바꾼 테스트 파일·그 커밋이 바꾼 소스의
@@ -1416,14 +1416,14 @@ acceptance criteria and the existing tests around the code you touch, then proce
 the seams you tested in the pull request body.
 
 While working, run only the typecheck and single test files. Run the full bundle
-`npm run verify` (lint, full test suite, build) once, right before the first commit.
+`npm run verify` (lint, full test suite, build) right before the first commit.
 
 Before the review-fix commit, do not run `npm run verify` again: the pull request's CI runs
 the full bundle as soon as you push. Run the quick check `npm run check` and, with
 `npm test -- &lt;file&gt;`, only the test files that commit changes and the test files of the
 source files it changes. Run `npm run verify` before that commit too when the fixes are
 large (they touch shared code, or a Spec finding adds behaviour): in the loop, a CI failure
-caused by the fixes uses up the repair round, and the next failure, a flake included, goes
+caused by the fixes uses up the repair round (`REPAIR_ROUNDS`, 1 by default), and the next failure, a flake included, goes
 to triage. If ticket-review leaves nothing to fix, there is no review-fix commit and
 nothing more to run.
 

@@ -3656,7 +3656,7 @@ IMPL="$KIT/templates/.agents/skills/implement/SKILL.md"; WR="$KIT/templates/.tic
 ! grep -q '리뷰 반영 커밋 직전 1회\|ticket-review 반영 커밋 직전 1회' "$WR" && grep -q '__CHECK__' "$WR" && grep -q '공유 코드' "$WR" && grep -q '반영 커밋이 없으면' "$WR" \
   || fail "worker-rules 템플릿이 #79 검증 규칙을 말하지 않음"
 grep -q '^| `__CHECK__` |' "$SETUP" && grep -q '`__TYPECHECK__`와 같은 값' "$SETUP" || fail "setup-ticket-loop 결정 표에 __CHECK__(없으면 __TYPECHECK__와 같은 값)가 없음"
-grep -q 'CI가 `__VERIFY__`를 다 덮' "$SETUP" && grep -q 'Run `__VERIFY__` again right before the review-fix commit' "$SETUP" \
+grep -q 'CI가 `__VERIFY__`를 다 덮' "$SETUP" && grep -q 'Run `__VERIFY__` again right before the review-fix commit' "$SETUP" && grep -q '반영 커밋 직전에도 `__VERIFY__`를 1회 돌린다' "$SETUP" \
   || fail "setup-ticket-loop 이 CI가 __VERIFY__를 다 덮지 않을 때 쓸 '두 번' 문장을 주지 않음"
 grep -q 'before the review fixes' "$KIT/templates/.agents/skills/pr/SKILL.md" && grep -q 'Review-fix commit' "$KIT/templates/.agents/skills/pr/SKILL.md" \
   || fail "pr 템플릿 Verification 이 전체 묶음 결과(리뷰 반영 전 커밋)와 리뷰 반영 앞 검사를 가르지 않음"
