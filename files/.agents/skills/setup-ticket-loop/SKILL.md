@@ -41,7 +41,9 @@ disable-model-invocation: true
 | `__BASE__` | 기본 브랜치 |
 | `__TYPECHECK__` | 수시 타입 검사 명령(없으면 lint 중 빠른 것) |
 | `__TEST_FILE__` | 단일 테스트 파일 실행 형태, 예 `pnpm exec vitest run <file>` |
+| `__CHECK__` | lint·typecheck·format을 한 번에 도는 빠른 검사 명령(예 `pnpm check`). 워커가 ticket-review 반영 커밋 앞에서 바뀐 테스트 파일과 함께 돌린다. 늘 둔다 — 그런 명령이 따로 없으면 `__TYPECHECK__`와 같은 값 |
 | `__VERIFY__` | lint → 전체 테스트 → build 한 명령. 없으면 만들 스크립트 이름(예 `verify`) |
+| CI가 `__VERIFY__`를 다 덮나 | 예/아니오. PR에 붙는 CI 워크플로(`.github/workflows/`의 `pull_request` job)를 읽어, `__VERIFY__`의 단계(lint·전체 테스트·build …)가 **모두** 그 job에서 돌면 예 — 4단계 5에서 `__VERIFY__`를 도는 워크플로를 새로 만들면 예. 하나라도 빠지면(예: build 없음) 또는 판단이 서지 않으면 아니오이고, 어느 단계가 빠져서인지 표에 적는다. 예면 워커는 전체 묶음을 첫 커밋 앞에서 한 번만 돌리고 리뷰 반영 커밋 앞은 `__CHECK__`와 바뀐 테스트 파일로 줄인다(템플릿 그대로). 아니오면 리뷰 반영 커밋 앞에서도 `__VERIFY__`를 돌린다(4단계 2의 바꿀 문장) |
 | `__PR_LANGUAGE__` | PR 본문 언어 |
 | `__MIGRATION_RULE__` | 마이그레이션 규칙 한 문장, 또는 "없음"(줄 삭제) |
 | `__HEAVY_TESTS__` | 워커가 전체를 돌리지 않을 무거운 스위트의 이름·경로(예 `통합 테스트(tests/integration/)·E2E`). 없으면 "없음" — `worker-rules.md`의 그 줄과 `implement`·`pr`의 그 문단·줄을 지운다 |
@@ -96,7 +98,7 @@ pnpm run test:integration   # 이 저장소의 무거운 스위트 명령
 새 브랜치(`chore/ticket-loop-setup`)를 `origin/<기본 브랜치>`에서 만들고 다음을 쓴다.
 
 1. **`__VERIFY__` 명령**: 없으면 패키지 스크립트·Makefile 타깃으로 만든다(lint → 전체 테스트 → build 순서, 앞이 실패하면 멈춤).
-2. **템플릿 채우기**: `.agents/skills/implement/SKILL.md`, `.agents/skills/pr/SKILL.md`, `.ticket-loop/worker-rules.md`의 `__PLACEHOLDER__`를 모두 바꾼다. "없음"인 항목은 그 문장·줄을 지운다. `.codex/rules/ticket-loop.rules`(Codex 워커의 병합·강제 push 금지 — `.claude/settings.json`의 `deny`와 같은 내용)는 설치기가 기본 브랜치를 채워 놓는다 — 자리표가 남아 있지 않은지만 본다.
+2. **템플릿 채우기**: `.agents/skills/implement/SKILL.md`, `.agents/skills/pr/SKILL.md`, `.ticket-loop/worker-rules.md`의 `__PLACEHOLDER__`를 모두 바꾼다. "없음"인 항목은 그 문장·줄을 지운다. CI가 `__VERIFY__`를 다 덮지 않으면 자리 표시자를 채우기 전에 리뷰 반영 커밋의 검증 규칙을 바꾼다 — `implement`의 "Before the review-fix commit"으로 시작하는 문단을 "Run `__VERIFY__` again right before the review-fix commit: the pull request's CI does not run all of it. If ticket-review leaves nothing to fix, there is no review-fix commit and nothing more to run."로, `worker-rules.md`의 "ticket-review 반영 커밋 앞에서는"으로 시작하는 줄을 "- ticket-review 반영 커밋 직전에도 `__VERIFY__`를 1회 돌린다 — PR의 CI가 그 묶음을 다 돌지 않는다. ticket-review가 고칠 것을 남기지 않아 반영 커밋이 없으면 더 돌릴 것도 없다."로. `pr`의 Verification 줄은 두 경우를 다 받으므로 그대로 둔다. `.codex/rules/ticket-loop.rules`(Codex 워커의 병합·강제 push 금지 — `.claude/settings.json`의 `deny`와 같은 내용)는 설치기가 기본 브랜치를 채워 놓는다 — 자리표가 남아 있지 않은지만 본다.
 3. **`orca.yaml`**(`BACKEND=orca`일 때만): `scripts.setup`에 설치 명령, env 파일 복사(`$ORCA_ROOT_PATH` → `$ORCA_WORKTREE_PATH`, 운영 값이 섞이면 복사하지 않는 조건 포함), `setupAgentStartupPolicy: wait-for-setup`. 파일 맨 위 주석에 Orca 앱의 Command Source를 "orca.yaml only"로 바꿔야 쓰인다고 적는다.
 4. **`.ticket-loop/loop.env`**: 루프의 저장소별 기본값을 `VAR="${VAR:-값}"` 꼴로 쓴다(`BACKEND`, `AGENT`, `CI_SKIP_REGEX`, `POST_MERGE_CMD`, `POST_MERGE_RETRY_CMD`, `POST_MERGE_COPY`, `POST_MERGE_PORT`, 워커의 검증이 고정 포트를 쓸 때만 `LOOP_PORTS`, 의존성 디렉터리를 남길 때만 `POST_MERGE_KEEP`, 기본 4와 다를 때만 `POST_MERGE_EVERY`, 병합 뒤 검증이 PR CI와 같을 때만 `POST_MERGE_SKIP_SAME_TREE`(`POST_MERGE_SKIP_SAME_TREE="${POST_MERGE_SKIP_SAME_TREE:-1}"`), cmux·tmux면 `WORKTREE_SETUP_CMD`, 필요하면 `MERGE_METHOD`, 끌 때만 `LOOP_TRIAGE`). 이미 있는 줄(npx 설치기가 쓴 `BACKEND`·`AGENT`)은 그대로 둔다.
 5. **CI**: PR에서 도는 워크플로가 없으면 `__VERIFY__`를 도는 최소 워크플로를 만든다(비밀 값 없이, 경로 필터 없이 — 필터는 저장소가 원할 때 두는 것이다). 이미 경로 필터가 있으면 `CI_SKIP_REGEX` 또는 `CI_SKIP_CMD`를 같은 판정이 나오게 맞추고, 문서만 바꾸는 PR과 코드 PR을 하나씩 떠올려 둘 다 맞는지 확인한다.
@@ -110,7 +112,8 @@ pnpm run test:integration   # 이 저장소의 무거운 스위트 명령
 
 - `grep -rn '__[A-Z_]*__' .agents/skills/implement .agents/skills/pr .ticket-loop .codex` 결과가 없다.
 - `.claude/skills/implement`, `.claude/skills/pr`, `.claude/skills/tdd`, `.claude/skills/ticket-review`, `.claude/skills/loop-triage`가 `.agents/skills/<이름>`을 가리키는 링크다(`ls -l .claude/skills`).
-- `__VERIFY__`를 한 번 돌려 통과한다(실패하면 원인을 보고하고, 기존 실패인지 이번 변경 탓인지 가른다).
+- `__VERIFY__`를 한 번 돌려 통과한다(실패하면 원인을 보고하고, 기존 실패인지 이번 변경 탓인지 가른다). `__CHECK__`도 한 번 돌려 통과한다(`__TYPECHECK__`와 같으면 한 번으로 된다).
+- 결정 표의 "CI가 `__VERIFY__`를 다 덮나"와 리뷰 반영 커밋의 규칙이 맞는다: 예면 `implement`에 "Before the review-fix commit, do not run"이, 아니오면 "again right before the review-fix commit"이 있다(`grep -n 'review-fix commit' .agents/skills/implement/SKILL.md`).
 - `bash scripts/ticket-loop.sh --dry-run`이 저장소·기준 브랜치·병합 뒤 검증 설정을 찍고 정상 종료한다(`POST_MERGE_PORT`·`LOOP_PORTS`를 정했으면 그 포트가 차 있을 때 `note: port … in use (…) — … A real run refuses to start` 줄이 나오는지도 한 번 본다. `POST_MERGE_SKIP_SAME_TREE=1`을 썼으면 `post-merge check: on …` 줄 끝에 `; skipped when the tree is the one CI passed on, except at a spec end (POST_MERGE_SKIP_SAME_TREE=1)`가 붙는지 본다).
 - `orca.yaml`의 setup 명령(cmux·tmux면 `WORKTREE_SETUP_CMD`)을 메인 체크아웃에서 그대로 실행해 성공한다(설치 명령만, 복사는 건너뛴다).
 - 스펙 끝 분기를 걸었으면 고르는 부분을 두 값으로 한 번씩 source 해 각각 가벼운 쪽·무거운 쪽을 고른다: `TICKET_LOOP_POST_MERGE_SPEC_COMPLETE= bash -c '. scripts/post-merge-env.sh'`와 `TICKET_LOOP_POST_MERGE_SPEC_COMPLETE=1 bash -c '. scripts/post-merge-env.sh'`. 스위트 자체는 돌리지 않는다.

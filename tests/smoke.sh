@@ -3648,6 +3648,20 @@ grep -rq '__HEAVY_TESTS_RULE__' "$KIT/templates" "$KIT/files" && fail "옛 자�
 grep -q '`__HEAVY_TESTS__`' "$KIT/files/.agents/skills/setup-ticket-loop/SKILL.md" && grep -q '`__HEAVY_TEST_FILE__`' "$KIT/files/.agents/skills/setup-ticket-loop/SKILL.md" || fail "setup-ticket-loop 결정 표에 무거운 테스트 자리표가 없음"
 echo "ok  무거운 테스트 자리표"
 
+# 검증 규칙(#79): 전체 묶음은 첫 커밋 앞 1회, 리뷰 반영 커밋 앞은 빠른 검사 __CHECK__ + 바뀐 테스트 파일(전체는 PR CI). 탈출구(큰 반영)와
+# 반영 커밋이 없을 때를 둘 다 말한다. CI가 __VERIFY__를 다 덮지 않는 저장소는 setup 스킬이 그 문단·줄을 "두 번" 문장으로 바꾼다
+IMPL="$KIT/templates/.agents/skills/implement/SKILL.md"; WR="$KIT/templates/.ticket-loop/worker-rules.md"; SETUP="$KIT/files/.agents/skills/setup-ticket-loop/SKILL.md"
+! grep -q 'exactly twice' "$IMPL" && grep -q '__CHECK__' "$IMPL" && grep -q 'Before the review-fix commit' "$IMPL" && grep -q 'shared code' "$IMPL" && grep -q 'no review-fix commit' "$IMPL" \
+  || fail "implement 템플릿이 #79 검증 규칙(첫 커밋 앞 1회, 리뷰 반영 앞 __CHECK__·탈출구·반영 커밋 없음)을 말하지 않음"
+! grep -q '리뷰 반영 커밋 직전 1회\|ticket-review 반영 커밋 직전 1회' "$WR" && grep -q '__CHECK__' "$WR" && grep -q '공유 코드' "$WR" && grep -q '반영 커밋이 없으면' "$WR" \
+  || fail "worker-rules 템플릿이 #79 검증 규칙을 말하지 않음"
+grep -q '^| `__CHECK__` |' "$SETUP" && grep -q '`__TYPECHECK__`와 같은 값' "$SETUP" || fail "setup-ticket-loop 결정 표에 __CHECK__(없으면 __TYPECHECK__와 같은 값)가 없음"
+grep -q 'CI가 `__VERIFY__`를 다 덮' "$SETUP" && grep -q 'Run `__VERIFY__` again right before the review-fix commit' "$SETUP" \
+  || fail "setup-ticket-loop 이 CI가 __VERIFY__를 다 덮지 않을 때 쓸 '두 번' 문장을 주지 않음"
+grep -q 'before the review fixes' "$KIT/templates/.agents/skills/pr/SKILL.md" && grep -q 'Review-fix commit' "$KIT/templates/.agents/skills/pr/SKILL.md" \
+  || fail "pr 템플릿 Verification 이 전체 묶음 결과(리뷰 반영 전 커밋)와 리뷰 반영 앞 검사를 가르지 않음"
+echo "ok  검증 규칙(#79 — 전체 묶음은 첫 커밋 앞 1회, 리뷰 반영 앞은 __CHECK__·바뀐 테스트 파일)"
+
 # 스펙 리포트 jq 프로그램을 고정 자료로 그려 본다(GitHub 없이). 병합·중단·기록 없음 세 경우가 표에 나와야 한다.
 # 고정 문구는 영어, GitHub에서 온 제목과 기록의 중단 사유는 원문(한국어) 그대로여야 한다
 REPORT_JQ="$(sed -n "/^read -r -d '' REPORT_JQ <<'JQ'/,/^JQ\$/p" "$KIT/files/scripts/ticket-loop.sh" | sed '1d;$d')"
