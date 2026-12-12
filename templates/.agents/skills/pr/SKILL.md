@@ -18,7 +18,8 @@ Closes #N
 - `<test file>` — <what it pins, in one line>
 
 ## Verification
-- `__VERIFY__` <result>, migration <applied / none>
+- `__VERIFY__` <result> on the commit before the review fixes, migration <applied / none>
+- Review-fix commit: <what ran right before it and the result — `__CHECK__` and each test file run with `__TEST_FILE__`, or `__VERIFY__` when it ran again; "none" when ticket-review left nothing to fix>
 - Heavy test files touched (`__HEAVY_TEST_FILE__`): <each file and its result, or "none">
 
 ## Not verified

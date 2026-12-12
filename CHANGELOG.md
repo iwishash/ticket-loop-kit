@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.37 — 2026-12-13
+
+개선 하나(#79)다. 템플릿은 워커가 전체 묶음 `__VERIFY__`를 두 번 돌리게 했다 — 첫 커밋 직전에 한 번, ticket-review 반영 커밋 직전에 한 번. 두 번째는 push 뒤 PR의 CI가 같은 묶음을 곧바로 되풀이한다. 실측(iwishash/pdmate, 2026-12-12): pdmate는 두 번째를 빠른 검사(`pnpm check` — lint·typecheck·format)와 그 커밋이 바꾼 테스트 파일로 줄여 돌렸고, 티켓 12건에서 CI 수리가 0건이었다. pdmate의 `verify`는 한 번에 약 6분이라 템플릿대로면 티켓마다 약 6분이 더 든다.
+
+- **전체 묶음은 첫 커밋 앞에서 한 번만, 리뷰 반영 커밋 앞은 빠른 검사와 바뀐 테스트 파일만(#79).**
+  - 템플릿 `implement`(영어)와 `worker-rules.md`(한국어)가 같은 규칙을 말한다. 리뷰 반영 커밋 앞에서는 `__VERIFY__`를 다시 돌리지 않고 `__CHECK__`와, 그 커밋이 바꾼 테스트 파일·그 커밋이 바꾼 소스의 테스트 파일만 `__TEST_FILE__`로 돌린다. 전체는 PR의 CI에 맡긴다.
+  - 탈출구: 리뷰 반영이 크면(공유 코드를 건드리거나, Spec 지적으로 동작이 늘어나면) 그 커밋 앞에서도 `__VERIFY__`를 돌린다. `REPAIR_ROUNDS` 기본값이 1이라, 리뷰 반영 탓에 CI가 한 번 깨지면 수리를 바로 쓰고 다음 실패(플레이크 포함)는 무인 수습(`ci_failed`)으로 간다.
+  - ticket-review가 고칠 것을 남기지 않아 반영 커밋이 없으면 더 돌릴 것도 없다.
+- **새 자리 표시자 `__CHECK__`.** lint·typecheck·format을 한 번에 도는 빠른 검사 명령이다. 늘 두고, 그런 명령이 따로 없으면 `setup-ticket-loop`이 `__TYPECHECK__`와 같은 값을 채운다.
+- **CI가 `__VERIFY__`를 다 덮지 않는 저장소는 전처럼 두 번.** `setup-ticket-loop` 결정 표에 "CI가 `__VERIFY__`를 다 덮나"를 더했다. PR CI job이 `__VERIFY__`의 단계를 모두 돌면(또는 setup이 `__VERIFY__` 워크플로를 새로 만들면) 템플릿 그대로 두고, 하나라도 빠지면(예: build 없음) 리뷰 반영 커밋의 문단·줄을 스킬에 적힌 "두 번" 문장으로 바꾼다. 5절 검증에 `__CHECK__` 실행과 그 문단 확인을 더했다.
+- **PR 본문 Verification.** `pr` 템플릿의 `__VERIFY__` 줄은 리뷰 반영 전 커밋의 결과라고 적게 하고, 리뷰 반영 커밋 앞에서 돌린 것(`__CHECK__`·테스트 파일, 또는 다시 돌린 `__VERIFY__`)과 결과를 줄 하나로 따로 적게 한다. 고칠 것이 없었으면 "none".
+- 스모크: 템플릿·setup 스킬이 위 규칙을 말하는지 정적으로 본다(옛 "exactly twice"·"반영 커밋 직전 1회"가 없음, `__CHECK__`, 탈출구, 반영 커밋 없음, 결정 표의 `__CHECK__` 행과 "두 번" 문장, `pr`의 두 줄). 자리 표시자를 모두 채운 설치본의 5절 검사(#5)가 `__CHECK__`도 채운다.
+- 문서: 가이드 4장 11단계의 `worker-rules.md` 예시와 "검증을 두 층으로 나누는 이유", FAQ "워커가 시간과 토큰을 너무 많이 쓴다", 부록 B의 `implement`·`pr` 예시, 개정 이력, PDF.
+- 이미 설치된 저장소: 손으로 옮겨야 한다. 템플릿(`implement`·`pr`·`worker-rules.md`)은 없을 때만 깔리므로 키트를 올려도 바뀌지 않는다. CI가 `__VERIFY__`를 다 덮는 저장소는 키트의 `templates/`를 보고 세 파일의 해당 줄을 그 저장소의 명령으로 옮긴다 — `implement`의 검증 문단(두 문단으로 나뉜다), `worker-rules.md`의 검증 줄과 새 리뷰 반영 줄, `pr`의 Verification 두 줄. 빠른 검사 명령이 따로 없으면 타입 검사 명령을 쓴다. CI가 묶음을 다 덮지 않으면 `implement`·`worker-rules.md`는 그대로 두고 `pr`의 Verification 줄만 옮겨도 된다.
+
 ## 0.9.36 — 2026-11-30
 
 고침 하나(#74)다. idle 신호가 오지 않는 워커(cmux lifecycle 빈 값 + 화면 읽힘)는 루프가 "작업 중"으로 보고 기다리므로, 끝나지 않는 백그라운드 작업을 기다리며 멈춘 워커를 티켓 제한 시간까지 그대로 두었다. idle strike·확인 창 체류(`PROMPT_STALL_SEC`)·수리 끝 판정(`REPAIR_SETTLE_SEC`) 어느 것도 이 경우에 닿지 않았다. 실측(rsrehab/rental-portal #976, 키트 0.9.31, cmux 0.65.2): 워커가 끝나지 않는 headless Chrome 스크립트를 백그라운드 Bash로 띄우고 `2 shells still running` 화면으로 턴을 끝냈다. 3시간 31분 동안 세션 jsonl·워크트리(미커밋 파일 5개)·화면 어느 것도 바뀌지 않았고, 루프는 `empty lifecycle — screen is readable, keep waiting`만 남긴 채 `ticket timed out (14400s)`로 멈췄다. 사람이 probe를 끄자 워커가 깨어나 PR까지 마쳤다(#988, 병합).
