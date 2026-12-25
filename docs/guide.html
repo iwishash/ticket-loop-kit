@@ -294,7 +294,7 @@ git worktree prune                                               # 사라진 디
   <tr><td><b>필요하면 병렬로 넓힐 수 있다</b></td><td>이 루프는 직렬이지만, 워크트리 구조 자체는 동시에 여러 워커를 돌리는 데 쓰인다(<code>/implement-spec</code>, 12장 FAQ). 직렬에서 병렬로 갈 때 작업 방식을 바꿀 필요가 없다.</td></tr>
   <tr><td><b>정리가 명확하다</b></td><td>티켓이 끝나면 디렉터리를 통째로 지운다. 반쯤 남은 상태가 없다.</td></tr>
 </table>
-<div class="note"><b>비용.</b> 워크트리마다 의존성 설치(<code>npm ci</code> 등)가 다시 일어나므로 setup 훅 시간과 디스크를 쓴다. 패키지 관리자의 전역 캐시(pnpm store, npm cache 등)를 쓰면 대부분 줄어든다. 디스크가 걱정되면 루프가 끝난 워크트리를 바로 지우는 기본 동작을 유지하고, <code>--no-merge</code>로 남긴 워크트리는 검토 후 바로 정리한다.</div>
+<div class="note"><b>비용.</b> 워크트리마다 의존성 설치(<code>npm ci</code> 등)가 다시 일어나므로 setup 훅 시간과 디스크를 쓴다. 패키지 관리자의 전역 캐시(pnpm store, npm cache 등)를 쓰면 대부분 줄어든다. 디스크가 걱정되면 루프가 끝난 워크트리를 바로 지우는 기본 동작을 유지한다. <code>--no-merge</code>로 남긴 워크트리는 PR을 병합하면 루프가 정리한다(10.2) — 병합하지 않고 둔 것만 쌓인다.</div>
 
 <h3>2.3 다른 도구와 비교했을 때 Orca의 강점</h3>
 <p>워크트리 자체는 git 기능이므로 어떤 도구로도 쓸 수 있다. 차이는 <b>"워크트리 만들기 → 에이전트 띄우기 → 상태 보기 → 지시 보내기 → 정리"를 얼마나 자동화할 수 있는가</b>에 있다. 무인 루프에는 이 다섯 가지가 전부 명령 한 줄로 되어야 한다.</p>
@@ -707,7 +707,7 @@ bash scripts/ticket-loop.sh --parent 40             # 스펙 #40 전부 (끝낼 
 bash scripts/ticket-loop.sh                         # 준비된 티켓 전부
 bash scripts/ticket-loop.sh --label bug --max 3     # 라벨로 좁혀 3건
 bash scripts/ticket-loop.sh 41 45                   # 지정한 이슈만, 적은 순서대로(닫힌 이슈는 건너뛰고, 스펙 이슈면 멈춘다)
-bash scripts/ticket-loop.sh --no-merge 44           # CI 통과까지만, 병합은 사람이
+bash scripts/ticket-loop.sh --no-merge 44           # CI 통과까지만, 병합은 사람이(병합하면 루프가 정리한다 — 10.2)
 POST_MERGE_CMD="npm ci &amp;&amp; npm run test:e2e" POST_MERGE_COPY=".env.local" POST_MERGE_PORT=3000 \
   bash scripts/ticket-loop.sh --parent 40           # 병합마다 E2E를 기본 브랜치로 한 번
 bash scripts/ticket-loop.sh --parent 40             # 끝난 스펙이면 "No tickets to process" 뒤 리포트만 다시 만든다</code></pre>
@@ -1051,12 +1051,11 @@ git switch -c report-spec-40 &amp;&amp; git add docs/loop-reports/spec-40.html &
 <div class="scenario">
 <h4><span class="tag">S3</span>위험한 변경은 사람이 병합</h4>
 <p>DB 스키마, 인증, 결제처럼 되돌리기 어려운 티켓은 CI 통과까지만 자동으로 하고 병합은 사람이 한다.</p>
-<pre><code>bash scripts/ticket-loop.sh --no-merge 51           # CI 녹색까지, 워크트리는 남는다
+<pre><code>bash scripts/ticket-loop.sh --no-merge 51           # CI 녹색까지, 워크트리는 남는다(병합 대기)
 gh pr view 52 --web                                 # 사람이 검토 (PR 번호는 로그에 찍힌다)
 gh pr merge 52 --merge                              # 승인 후 병합 → #51 닫힘
-gh issue edit 51 --remove-label in-review
-orca worktree rm --worktree id:&lt;워크트리ID&gt; --force --json   # ID는 로그 또는 orca worktree list --json
-git worktree prune; git branch -D issue-51 issue-51-&lt;slug&gt;; git push origin --delete issue-51-&lt;slug&gt;</code></pre>
+bash scripts/ticket-loop.sh --dry-run               # (선택) 다음 실행이 무엇을 정리할지 본다</code></pre>
+<p>병합한 뒤의 정리는 루프가 한다. <code>--no-merge</code> 실행은 티켓마다 병합 대기 기록을 남기고, 루프는 그 PR이 병합되고 이슈가 닫힌 것을 훑어서 워크스페이스(워커 프로세스 포함)·워크트리·브랜치·<code>in-review</code> 라벨을 정리하고 그 병합을 병합 뒤 검증 창에 넣는다 — 그 실행이 아직 돌고 있으면 다음 티켓 앞이나 실행 끝에, 끝났으면 다음 실행이 시작할 때(10.2). 워크트리에 커밋 안 된 변경이나 올리지 않은 커밋이 있으면 지우지 않고 알린다. 키트 0.9.37까지의 <code>--no-merge</code>가 남긴 티켓은 기록이 없으니 <code>bash scripts/ticket-state.sh 51</code>이 찍는 명령으로 손 정리한다.</p>
 <p>이런 티켓을 평소에도 자동 병합에서 빼고 싶으면 <span class="label">ready-for-human</span>으로 두거나, 별도 라벨(예: <span class="label">needs-human-merge</span>)을 붙여 <code>SCOPE_LABEL</code> 실행을 나눈다.</p>
 </div>
 
@@ -1090,8 +1089,8 @@ open docs/loop-reports/spec-40.html                    # "완료"로 끝났으�
 <h3>10.2 상태 진단</h3>
 <p>루프는 어떻게 멈추든(10.3의 멈춤 조건, 터미널 창 닫힘, Ctrl-C, <code>kill</code>, 네트워크가 끊겨 <code>git fetch</code>·<code>gh</code>가 실패하는 등 <code>set -e</code>에 걸린 명령 — GitHub 조회의 짧은 5xx·연결 오류는 그 전에 세 번까지 다시 해 본다) 한 번 보고한다 — 데스크톱과 Slack(<code>SLACK_WEBHOOK_URL</code>) 알림, 그리고 처리 중이던 티켓 이슈에 사유·PR·워크트리·루프 로그 끝을 적은 코멘트와 <code>loop-stopped</code> 라벨. 자리를 비웠다면 Slack 알림이나 <code>gh issue list --label loop-stopped</code>의 마지막 코멘트부터 본다. <code>kill -9</code>·전원 꺼짐·잠자기는 스크립트가 아무것도 보내지 못해 잡지 못한다. 루프를 일부러 멈출 때는 Ctrl-C나 <code>kill &lt;루프 pid&gt;</code>면 된다 — 보고(몇 초)를 마치고 끝나며, 워커 터미널은 그대로 남으니 10.4 절차로 정리한다. 라벨은 루프가 그 티켓을 병합하면 떨어진다. 멈춘 티켓을 사람이 이어받아 루프 밖에서 병합했으면 다음 실행이 시작할 때 뗀다(아래 멈춤 기록). 그 밖에는 손으로 뗀다(남아도 대상 선택에는 영향이 없다).</p>
 <p>멈출 때마다 <b>멈춤 기록</b> <code>.ticket-loop/stops/&lt;id&gt;.json</code>(사유·이슈·PR·로그 경로·워크트리·다시 실행할 명령, 기계별)이 남고 이슈 코멘트에 그 id가 적힌다. 그 저장소의 에이전트 세션에서 <code>/loop-triage &lt;id&gt;</code>(Codex는 <code>$loop-triage</code>)를 부르면 그 기록부터 진단을 이어받는다. 무인 수습(10.6)이 이미 돌았다면 같은 id의 <code>.verdict.json</code>에 판정과 요약이 있고, 멈춤 사유 끝에 "— triage (분류): 요약"이 붙어 있다.</p>
-<p><b>멈춘 티켓을 루프 밖에서 병합했다면</b>(사람이 워커를 이어받아 PR을 열고 병합) 정리는 다음 실행에 맡긴다. 루프는 시작할 때 해결 표시가 없는 멈춤 기록을 훑어, 이슈가 닫혔고 그 티켓의 PR이 병합된 것에 직접 병합했을 때와 같은 정리를 돌린다 — 백엔드 워크스페이스(그 안에 살아 있는 워커 프로세스 포함), 워커 워크트리(커밋하지 않은 변경도 함께 지워진다), 로컬·원격 브랜치, <code>loop-stopped</code>·<code>in-review</code> 라벨. 그 병합은 병합 뒤 검증 창에 들어가 창이 찼거나 실행이 끝날 때 검증된다(대상이 하나도 없는 실행이면 바로). 로그에 <code>#N: PR #M was merged outside the loop after the stop — cleaned up …; queued for the post-merge check</code> 한 줄이 남고, 기록에는 <code>resolved_at</code>·<code>resolution</code>(<code>merged-outside-loop</code> | <code>merged-by-loop</code>)이 적혀 다음 실행은 다시 보지 않는다. <code>--dry-run</code>은 무엇을 지울지만 찍는다. PR이 아직 열려 있거나 병합 없이 닫힌 티켓의 기록은 건드리지 않는다.</p>
-<p>멈춘 티켓 번호는 로그의 마지막 <code>=== #N …</code> 줄에서 찾는다. 키트가 설치한 <code>bash scripts/ticket-state.sh N</code>으로 한눈에 본다. 아래 함수는 그 줄인 꼴이다(셸에 붙여 넣어 <code>ticket_state N</code>). 스크립트는 여기에 두 칸을 더 찍는다. <b>워커 세션</b> — 그 티켓의 백엔드 워크스페이스(cmux 워크스페이스·tmux 창)와 워커 워크트리를 지금 디렉터리로 둔 에이전트 프로세스. 워크트리 디렉터리를 이미 지웠어도 같은 경로로 찾으므로, "워크트리 (없음)"인데 워커가 살아 있는 경우가 보인다. <b>정리</b> — PR이 병합됐는데 워크스페이스·워크트리·브랜치가 남아 있으면 루프와 같은 순서(워크스페이스 → 워크트리 → 브랜치)의 명령을 찍는다(지우지는 않는다). "루프 잠금" 칸의 프로세스는 루프 본체뿐이다 — 워커는 프롬프트에 <code>ticket-loop.sh</code>라는 글자가 있어도 찍히지 않는다.</p>
+<p><b>루프 밖에서 병합했다면</b>(멈춘 워커를 사람이 이어받아 PR을 병합했거나, <code>--no-merge</code>로 CI 통과까지만 돌린 티켓의 PR을 사람이 병합) 정리는 루프에 맡긴다. 루프는 해결 표시가 없는 멈춤 기록과 병합 대기 기록을 훑는다. 병합 대기 기록은 <code>--no-merge</code> 실행이 티켓마다 CI 통과 뒤 <code>.git/ticket-loop-awaiting-merge/</code>에 남기는 파일이다 — 멈춤 기록이 아니라 알림·<code>loop-stopped</code> 라벨·<code>/loop-triage</code>와 무관하고, git 디렉터리 안이라 <code>git status</code>에 뜨지 않는다. 이슈가 닫혔고 그 티켓의 PR이 병합된 것에 직접 병합했을 때와 같은 정리를 돌린다 — 백엔드 워크스페이스(그 안에 살아 있는 워커 프로세스 포함), 워커 워크트리, 로컬·원격 브랜치, <code>loop-stopped</code>·<code>in-review</code> 라벨. 훑는 때는 셋이다: 시작할 때(대상 조회 전), 티켓 하나가 끝나고 다음 티켓을 시작하기 전, 실행 끝(끝 검증 전) — 번호 여럿을 <code>--no-merge</code>로 돌리며 도는 동안 병합해도 그 실행이 정리한다. 그 병합은 병합 뒤 검증 창에 들어가 창이 찼거나 실행이 끝날 때 검증된다(대상이 하나도 없는 실행이면 바로). 병합 대기 티켓의 병합은 기록의 CI 확인 head와 함께 들어가 <code>POST_MERGE_SKIP_SAME_TREE</code>의 판정을 받는다. 멈춘 티켓의 워크트리는 커밋하지 않은 변경도 함께 지운다. 병합 대기 티켓의 워크트리는 사람이 이어 쓰라고 남긴 것이라, 커밋 안 된 변경이나 PR head에 없는 커밋이 있으면 그 티켓의 워크스페이스·워크트리·브랜치를 그대로 두고 경고 한 줄을 남긴다 — 워크트리가 PR head 그대로 깨끗해지거나(그 작업을 stash 하거나 다른 브랜치로 올리거나 버린다. 거기에 커밋만 해 두면 계속 남긴다) 워크트리를 직접 지운 뒤의 훑기가 정리한다. 정리하려는데 백엔드 앱이 답하지 않으면 그 티켓은 다음 훑기로 미룬다. 로그에 <code>#N: PR #M was merged outside the loop after the stop — cleaned up …; queued for the post-merge check</code>(병합 대기 티켓은 <code>after --no-merge</code>) 한 줄이 남고, 기록에는 <code>resolved_at</code>·<code>resolution</code>(<code>merged-outside-loop</code> | <code>merged-by-loop</code>)이 적혀 다음 훑기는 다시 보지 않는다. <code>--dry-run</code>은 무엇을 할지만 찍는다. PR이 아직 열려 있거나 병합 없이 닫힌 티켓, 병합됐는데 이슈가 열려 있는 티켓은 건드리지 않는다.</p>
+<p>멈춘 티켓 번호는 로그의 마지막 <code>=== #N …</code> 줄에서 찾는다. 키트가 설치한 <code>bash scripts/ticket-state.sh N</code>으로 한눈에 본다. 아래 함수는 그 줄인 꼴이다(셸에 붙여 넣어 <code>ticket_state N</code>). 스크립트는 여기에 칸을 더 찍는다. <b>워커 세션</b> — 그 티켓의 백엔드 워크스페이스(cmux 워크스페이스·tmux 창)와 워커 워크트리를 지금 디렉터리로 둔 에이전트 프로세스. 워크트리 디렉터리를 이미 지웠어도 같은 경로로 찾으므로, "워크트리 (없음)"인데 워커가 살아 있는 경우가 보인다. <b>정리</b> — PR이 병합됐는데 워크스페이스·워크트리·브랜치가 남아 있으면 루프와 같은 순서(워크스페이스 → 워크트리 → 브랜치)의 명령을 찍는다(지우지는 않는다). <b>병합 대기</b> — <code>--no-merge</code>로 남긴 티켓이면(미해결 병합 대기 기록이 있다) 기록의 PR과 그 상태(열림·병합됨·병합 없이 닫힘), 훑기가 남길 워크트리면 그 이유. "루프 잠금" 칸의 프로세스는 루프 본체뿐이다 — 워커는 프롬프트에 <code>ticket-loop.sh</code>라는 글자가 있어도 찍히지 않는다.</p>
 <pre><code>ticket_state() {
   local n="$1" b="${BRANCH_PREFIX:-issue-}$1"   # 워커 브랜치 issue-N-slug 또는 워크트리 브랜치 issue-N. issue-N0은 아니다
   echo "== 이슈";  gh issue view "$n" --json state,labels,assignees \
@@ -1173,7 +1172,7 @@ bash scripts/ticket-loop.sh N</code></pre></td></tr>
 </ol>
 
 <h4><span class="tag r">R5</span>병합은 됐는데 정리가 안 됐다 ("워크트리 삭제 실패 — 수동 정리 필요")</h4>
-<p>이슈가 닫혔으므로 루프를 다시 실행해도 안전하다. 멈춘 티켓을 루프 밖에서 병합한 경우라면 다시 실행하는 것으로 끝난다 — 루프가 시작할 때 멈춤 기록을 보고 스스로 정리한다(10.2). 손으로 지울 때는 <code>bash scripts/ticket-state.sh N</code>이 찍는 명령을 그 순서대로 쓴다. 워크스페이스부터 닫는다 — git 쪽만 지우면 워커 프로세스가 지워진 워크트리를 붙든 채 남는다. 남은 것만 지운다: <code>orca worktree rm --worktree id:&lt;ID&gt; --force --json</code>(cmux: <code>cmux workspace close &lt;ID&gt; --force</code>, tmux: <code>tmux kill-window -t issue-N</code>, 그 뒤 <code>git worktree remove --force &lt;경로&gt;</code>), <code>git worktree prune</code>, <code>git branch -D issue-N issue-N-&lt;slug&gt;</code>(두 번째는 워커 브랜치, 첫 번째는 루프가 워크트리용으로 만든 브랜치. 워커가 첫 번째에 그대로 커밋했으면 하나뿐이다), <code>git push origin --delete issue-N-&lt;slug&gt;</code>(PR의 head 브랜치 이름으로), <code>gh issue edit N --remove-label in-review</code>.</p>
+<p>이슈가 닫혔으므로 루프를 다시 실행해도 안전하다. 멈춘 티켓이나 <code>--no-merge</code>로 남긴 티켓을 루프 밖에서 병합한 경우라면 다시 실행하는 것으로 끝난다 — 루프가 멈춤 기록·병합 대기 기록을 훑어 스스로 정리한다(10.2). 손으로 지울 때는 <code>bash scripts/ticket-state.sh N</code>이 찍는 명령을 그 순서대로 쓴다. 워크스페이스부터 닫는다 — git 쪽만 지우면 워커 프로세스가 지워진 워크트리를 붙든 채 남는다. 남은 것만 지운다: <code>orca worktree rm --worktree id:&lt;ID&gt; --force --json</code>(cmux: <code>cmux workspace close &lt;ID&gt; --force</code>, tmux: <code>tmux kill-window -t issue-N</code>, 그 뒤 <code>git worktree remove --force &lt;경로&gt;</code>), <code>git worktree prune</code>, <code>git branch -D issue-N issue-N-&lt;slug&gt;</code>(두 번째는 워커 브랜치, 첫 번째는 루프가 워크트리용으로 만든 브랜치. 워커가 첫 번째에 그대로 커밋했으면 하나뿐이다), <code>git push origin --delete issue-N-&lt;slug&gt;</code>(PR의 head 브랜치 이름으로), <code>gh issue edit N --remove-label in-review</code>.</p>
 
 <h4><span class="tag r">R6</span>GitHub 인증 만료·네트워크 오류로 루프가 죽었다</h4>
 <p><code>gh auth status</code> → 필요하면 <code>gh auth login</code>. 그다음 R1과 같다. 마지막 티켓의 상태를 진단하고, 판정표대로 정리한 뒤 재실행한다. 루프가 병합 직후에 죽었다면 F 상태일 가능성이 크다.</p>
@@ -1515,7 +1514,7 @@ set -euo pipefail
 #   ticket-loop.sh 12 15               # 지정한 이슈만, 적은 순서대로(라벨은 보지 않는다. 닫힌 이슈는 건너뛰고, 스펙 이슈면 시작 전에 멈춘다)
 #   ticket-loop.sh --dry-run           # 대상 목록만 출력
 #   ticket-loop.sh --max 1             # 최대 1건
-#   ticket-loop.sh --no-merge 12       # CI 통과까지만, 병합은 사람이
+#   ticket-loop.sh --no-merge 12       # CI 통과까지만, 병합은 사람이(병합 대기 — 병합하면 루프가 그 티켓 몫을 정리한다. 아래 "루프 밖에서 병합했으면")
 #   ticket-loop.sh --skip-post-merge   # POST_MERGE_CMD를 이번 실행에서 끈다
 #   ticket-loop.sh --allow-port-in-use # 시작할 때 LOOP_PORTS·POST_MERGE_PORT가 차 있어도 이번 실행만 거부하지 않고 진행한다
 #   ticket-loop.sh --model opus        # 워커 모델을 이번 실행에만 정한다(AGENT_MODEL과 같다, cmux·tmux만)
@@ -1593,8 +1592,9 @@ set -euo pipefail
 #                       남아 멈췄다 다시 실행해도 이어진다
 #   POST_MERGE_SKIP_SAME_TREE 1이면 검증할 기본 브랜치 끝의 트리가 창의 마지막 병합에서 CI 통과를 확인한 PR head의 트리와 같을 때 검증을
 #                       건너뛰고 통과로 다룬다(기본 0 = 늘 돌린다). 루프는 직렬이라 PR head는 병합 직전 기본 브랜치 위에 있고, 그 트리는 CI가 방금
-#                       통과한 것이다. 창에 스펙 완료가 적힌 검증(스펙 끝)·CI가 붙지 않은 병합·루프 밖 병합·수습 뒤 재검증은 늘 돈다. 커밋이 아니라
-#                       트리를 비교하므로 병합 방식과 상관없고, 사람의 병합이 끼거나 CI 뒤에 push·base가 움직였으면 트리가 달라 돈다.
+#                       통과한 것이다. 창에 스펙 완료가 적힌 검증(스펙 끝)·CI가 붙지 않은 병합·멈춘 티켓의 루프 밖 병합·수습 뒤 재검증은 늘 돈다
+#                       (--no-merge 뒤 사람이 병합한 것은 병합 대기 기록의 CI 확인 head로 같은 판정을 받는다). 커밋이 아니라 트리를 비교하므로
+#                       병합 방식과 상관없고, 사람의 병합이 끼거나 CI 뒤에 push·base가 움직였으면 트리가 달라 돈다.
 #                       POST_MERGE_CMD의 검사가 모두 PR CI에서 같은 명령으로 돌 때만 켠다 — CI에 없는 검사(통합·E2E 등)를 돌리는 저장소에서
 #                       켜면 그 검사가 도는 유일한 자리가 사라진다
 #   POST_MERGE_COPY     POST_MERGE_CMD 전에 메인 체크아웃에서 복사할 파일들(공백 구분), 예 ".env.local". 검증 워크트리를 정리한 뒤에 놓는다 —
@@ -1695,9 +1695,18 @@ set -euo pipefail
 # kill -9·전원 꺼짐·잠자기처럼 스크립트가 아무것도 보내지 못하는 경우는 잡지 못한다.
 # 멈출 때마다 멈춤 기록(.ticket-loop/stops/&lt;id&gt;.json — 사유·이슈·PR·로그 경로·워크트리·다시 실행할 명령, 기계별)을 남긴다.
 # 사람은 그 저장소의 에이전트 세션에서 /loop-triage &lt;id&gt;(Codex는 $loop-triage)로 그 기록부터 이어받는다.
-# 멈춘 티켓을 사람이 이어받아 루프 밖에서 병합했으면, 다음 실행이 시작할 때 그 멈춤 기록을 보고 남은 것(백엔드 워크스페이스·워커 워크트리·
-# 로컬·원격 브랜치)을 루프가 직접 병합했을 때처럼 지우고, 그 병합을 병합 뒤 검증 창에 넣고, 기록에 해결을 표시한다(resolved_at·resolution).
-# --dry-run은 무엇을 지울지만 찍는다. PR이 열려 있거나 병합 없이 닫힌 티켓의 기록은 건드리지 않는다.
+# 루프 밖에서 병합했으면 — 멈춘 티켓을 사람이 이어받아 병합했거나, --no-merge로 PR만 연 티켓(병합 대기 — 멈춤이 아니다. CI 통과 뒤 기록 하나를
+# .git/ticket-loop-awaiting-merge/ 에 남긴다)을 사람이 병합했으면 — 루프가 훑어서 정리한다. 해결 표시가 없는 멈춤 기록과 병합 대기 기록을 보고,
+# 이슈가 닫혔고 그 PR이 병합된 티켓의 남은 것(백엔드 워크스페이스와 그 안의 워커 프로세스·워커 워크트리·로컬·원격 브랜치)을 루프가 직접 병합했을
+# 때처럼 지우고, 그 병합을 병합 뒤 검증 창에 넣고(병합 대기 티켓은 기록의 CI 확인 head와 함께 — POST_MERGE_SKIP_SAME_TREE), 기록에 해결을
+# 표시한다(resolved_at·resolution). 훑는 때는 셋이다: 시작할 때(대상 조회 전), 티켓 사이(다음 티켓을 시작하기 전), 실행 끝(끝 검증 전) — 번호 여럿을
+# --no-merge로 돌리며 도는 동안 병합해도 그 실행이 정리한다. 훑기는 창에 넣기만 하고, 검증은 평소 규칙대로(루프의 다음 병합 뒤나 실행 끝에) 돈다.
+# 병합 대기 티켓의 워크트리는 사람이 이어 쓰라고 남긴 것이라 지우기 전에 본다: 커밋 안 된 변경(무시되지 않는 미추적 파일 포함)이나 PR head에 없는
+# 커밋이 있으면 그 티켓의 워크스페이스·워크트리·브랜치를 그대로 두고 경고 한 줄을 남긴다 — 워크트리가 PR head 그대로 깨끗해지거나(그 작업을 stash·다른
+# 브랜치로 옮기거나 버린다. 거기에 커밋만 해 두면 계속 남긴다) 사람이 워크트리를 지운 뒤의 훑기가 정리한다(멈춘 티켓의 워크트리는 전처럼 묻지 않고 지운다).
+# 훑기는 루프를 멈추지 않는다 — GitHub 조회가 실패하거나 백엔드 앱(cmux·Orca)이 답하지 않으면 그 티켓을 다음 훑기로 미룬다. --dry-run은 무엇을
+# 할지만 찍는다. PR이 열려 있거나 병합 없이 닫혔거나, 병합됐는데 이슈가 열려 있는 티켓은 건드리지 않는다.
+# 0.9.37까지의 --no-merge가 남긴 티켓은 기록이 없어 훑지 않는다 — bash scripts/ticket-state.sh N 이 찍는 명령으로 손 정리한다.
 #
 # 무인 수습(LOOP_TRIAGE=1, 기본): 아래 네 경우에는 멈추기 전에 멈춤 기록을 쓰고, 워커처럼 새 워크트리에 에이전트를 띄워
 # `/loop-triage &lt;기록&gt;`을 시킨 뒤 판정 파일(&lt;id&gt;.verdict.json — resume | halt)을 기다린다. Slack에는 "수습 시작"과 결과가 간다.
@@ -2262,6 +2271,8 @@ MAIN_WT="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
 LOCK_DIR="$(cd "$ROOT" &amp;&amp; git rev-parse --path-format=absolute --git-common-dir)/ticket-loop.lock"
 # 아직 병합 뒤 검증을 거치지 않은 병합(POST_MERGE_EVERY) — 잠금처럼 .git 안이라 커밋되지 않고, 루프가 멈췄다 다시 실행돼도 이어진다
 PM_STATE_FILE="${LOCK_DIR%/*}/ticket-loop-post-merge.json"
+# 병합 대기 기록(--no-merge로 PR만 연 티켓 — write_awaiting_record, #81)도 같은 까닭으로 .git 안에 둔다: 기계별이고, 설치된 저장소의 git status에 뜨지 않는다
+AWAIT_DIR="${LOCK_DIR%/*}/ticket-loop-awaiting-merge"
 if [[ $DRY_RUN -eq 0 ]]; then
   # 멈춤은 어떻게 끝나든 한 번 보고한다(on_exit·on_signal). 잠금을 못 잡고 멈추면 on_exit는 잠금을 지우지 않는다(다른 루프의 것)
   trap on_exit EXIT; trap 'on_signal HUP' HUP; trap 'on_signal INT' INT; trap 'on_signal TERM' TERM; trap 'on_signal PIPE' PIPE
@@ -2485,6 +2496,11 @@ pick_next_targets() {
 #   _worktree_find WT_PATH       멈춘 실행이 남긴 워크스페이스(WT를 모른다) — 그 경로를 지금 디렉터리로 둔 것을 "id&lt;TAB&gt;이름"으로 한 줄씩.
 #                                이름으로는 찾지 않는다(cmux·tmux는 저장소를 가리지 않아 다른 저장소의 issue-N이 걸린다)
 #   _worktree_sweep WT_PATH      _worktree_find가 찾은 것을 닫고(살아 있는 워커 프로세스도 끝난다) 워크트리를 지운다. 이미 없는 것은 건너뛴다
+#   _workspace_close WT          병합 대기 기록에 남은 워크스페이스 id로 닫는다(#81) — 그 id가 뒤의 실행에서도 같은 것을 가리키는 백엔드만: cmux(UUID),
+#                                Orca(저장소::경로 — 워크트리가 곧 워크스페이스라 워크트리째 지운다). tmux의 창 id(@N)는 서버가 다시 뜨면 다른 창을
+#                                가리킬 수 있어 아무것도 하지 않는다. 닫지 못했거나 하지 않은 것은 뒤따르는 _worktree_sweep(경로로 찾기)이 맡는다
+#   _workspaces_ok               지금 워크스페이스를 물어볼 수 있나(#81) — 앱 프로세스는 있는데 답하지 않으면(앱이 멈춤) 비0: 닫지 못한 워크스페이스를
+#                                두고 기록을 해결로 표시하지 않게 훑기가 그 티켓을 다음으로 미룬다. 앱이 없으면 살아 있는 워크스페이스도 없다(0)
 #   _send HANDLE TEXT            프롬프트 한 줄을 에이전트 입력에 넣고 제출한다. 수락되지 않으면 비0
 #   _type HANDLE TEXT            셸 명령 한 줄을 입력하고 Enter(에이전트 재기동용 — 에이전트 입력 검사 없이)
 #   _interrupt HANDLE            Ctrl-C
@@ -2497,6 +2513,8 @@ backend_worktree_create() { "${BACKEND}_worktree_create" "$@"; }
 backend_worktree_remove() { "${BACKEND}_worktree_remove" "$@"; }
 backend_worktree_find()   { "${BACKEND}_worktree_find" "$@"; }
 backend_worktree_sweep()  { "${BACKEND}_worktree_sweep" "$@"; }
+backend_workspace_close() { "${BACKEND}_workspace_close" "$@"; }
+backend_workspaces_ok()   { "${BACKEND}_workspaces_ok" "$@"; }
 backend_send()            { "${BACKEND}_send" "$@"; }
 backend_type()            { "${BACKEND}_type" "$@"; }
 backend_interrupt()       { "${BACKEND}_interrupt" "$@"; }
@@ -2621,6 +2639,8 @@ orca_worktree_remove() { orca_json worktree rm --worktree "id:$1" --force &gt;/d
 # Orca는 워크트리가 곧 워크스페이스다 — 따로 닫을 것이 없다. 지울 때는 경로 선택자로 Orca에 맡기고(터미널을 닫고 등록을 지운다),
 # Orca가 모르는 워크트리면 git으로 지운다
 orca_worktree_find() { :; }
+orca_workspace_close() { orca_worktree_remove "$1"; }
+orca_workspaces_ok() { orca_json repo list 2&gt;/dev/null | jq -e '.result.repos | type == "array"' &gt;/dev/null 2&gt;&amp;1 || ! orca_app_running; }
 orca_worktree_sweep() {
   orca_json worktree rm --worktree "path:$1" --force &gt;/dev/null 2&gt;&amp;1 || true
   worktree_drop "$1"
@@ -2861,6 +2881,8 @@ cmux_worktree_sweep() {
   done &lt; &lt;(cmux_worktree_find "$1" || true)
   worktree_drop "$1"
 }
+cmux_workspace_close() { CMUX_QUIET=1 "$CMUX_CLI" workspace close "$1" --force &gt;/dev/null 2&gt;&amp;1; }   # 이미 닫혔으면 비0 — 부르는 쪽이 경로로 다시 찾는다
+cmux_workspaces_ok() { cmux_j workspace list --id-format uuids &gt;/dev/null 2&gt;&amp;1 || ! cmux_app_running; }
 
 # 붙여 넣은 뒤 lifecycle이 직전 턴의 idle에서 벗어나는지 SEND_ACCEPT_SEC 동안 본다(tmux의 sent→running 확인과 같은 뜻). 붙여 넣은
 # 직후에는 cmux가 아직 새 턴을 몰라 직전 턴의 idle을 그대로 돌려준다 — 0.9.2까지는 확인 없이 돌아와, 수리 프롬프트 직후의 묵은 idle을
@@ -3057,6 +3079,8 @@ tmux_worktree_sweep() {
   worktree_drop "$1"
   rm -f "$TMUX_DIR/state/$(basename "$1")"
 }
+tmux_workspace_close() { :; }   # 창 id(@N)는 tmux 서버가 다시 뜨면 다른 창이다 — 기록의 id로는 닫지 않는다(tmux_worktree_sweep이 경로로 찾는다)
+tmux_workspaces_ok() { :; }     # tmux에는 멈출 앱이 없다 — 서버가 없으면 창도 없다
 
 tmux_type()      { "$TMUX_CLI" send-keys -t "$1" -l -- "$2" &amp;&amp; sleep 0.3 &amp;&amp; "$TMUX_CLI" send-keys -t "$1" Enter; }
 tmux_interrupt() { "$TMUX_CLI" send-keys -t "$1" C-c; }
@@ -3159,8 +3183,8 @@ progress_sync() {   # 지금 HEAD·브랜치를 기준점으로(경과 시간은
   [[ -z "$PROG_LAST_FILES" ]] || PROG_DIRTY_SEEN=1
 }
 
-progress_dirty() {   # 커밋 안 된 변경 파일 경로(한 줄에 하나, 이름 바꿈은 새 이름). 무시 파일은 빠진다
-  git -C "$PROG_WT" status --porcelain --untracked-files=all 2&gt;/dev/null | sed -e 's/^...//' -e 's/.* -&gt; //'
+progress_dirty() {   # 커밋 안 된 변경 파일 경로(한 줄에 하나, 이름 바꿈은 새 이름). 무시 파일은 빠진다. $1 워크트리(기본: 진행 로그가 보는 것)
+  git -C "${1:-$PROG_WT}" status --porcelain --untracked-files=all 2&gt;/dev/null | sed -e 's/^...//' -e 's/.* -&gt; //'
 }
 
 progress_check() {   # $1 티켓 번호. 바뀐 것이 있으면 한 줄씩, 없으면 HEARTBEAT_SEC마다 한 줄
@@ -3791,7 +3815,8 @@ post_merge_worktree_path() {
 # 티켓마다 47~52분, 스펙 #248에서 12회 9.8시간이었고, 워커가 PR 전에 관련 통합 테스트를 돌리기 시작한 뒤 34회 동안 잡은 회귀는 없었다.
 #   PM_BASE     창의 시작 — 마지막으로 검증을 통과한 커밋(없으면 창 첫 병합의 부모)
 #   PM_PENDING  아직 검증을 거치지 않은 루프의 병합, 한 줄에 "이슈&lt;탭&gt;PR&lt;탭&gt;병합 커밋&lt;탭&gt;CI 확인 head"(병합 순서). CI 확인 head는 루프가 CI
-#               통과를 확인한 PR head(ci_passed_at_head — POST_MERGE_SKIP_SAME_TREE가 켜졌을 때만, #73)이고 없으면 그 칸이 없다(CI 없는 병합·루프 밖 병합)
+#               통과를 확인한 PR head(ci_passed_at_head — POST_MERGE_SKIP_SAME_TREE가 켜졌을 때만, #73)이고 없으면 그 칸이 없다(CI 없는 병합·멈춘 티켓의
+#               루프 밖 병합. 병합 대기 티켓의 루프 밖 병합은 기록의 head를 싣는다 — #81)
 #   PM_SPEC_COMPLETE  창의 병합이 끝낸 스펙 번호들(공백 구분, 보통 하나) — 검증 명령이 TICKET_LOOP_POST_MERGE_SPEC_COMPLETE로 받는다.
 #               병합이 모두 검증을 거친 뒤에 닫힌 스펙이면 창이 비어도 남는다(루프 끝 검증이 받는다 — pm_flush_end)
 # 셋 다 PM_STATE_FILE에 남는다. 이분 탐색은 PM_PENDING이 아니라 git의 PM_BASE..끝을 훑는다 — 사람이 병합한 커밋도 범위에 든다
@@ -4840,7 +4865,8 @@ write_spec_report() {
 # ---------- 병합된 티켓 정리 ----------
 
 # 병합된 티켓이 남긴 것을 지운다 — 백엔드 워크스페이스(터미널) → 워커 워크트리 → 로컬 브랜치 → 원격 브랜치. 루프가 직접 병합한 티켓(run_ticket)과
-# 멈춘 뒤 루프 밖에서 병합된 티켓(sweep_merged_stops, #67)이 같이 쓴다. ticket-state.sh가 찍는 손 정리 명령도 이 순서다(#68).
+# 루프 밖에서 병합된 티켓(훑기 — 멈춘 티켓 sweep_merged_stops #67, 병합 대기 티켓 sweep_merged_awaiting #81)이 같이 쓴다. ticket-state.sh가 찍는
+# 손 정리 명령도 이 순서다(#68).
 # $1 이슈 $2 PR의 head 브랜치(모르면 빈 값) $3 워크트리 경로 $4 워크트리를 만들 때의 브랜치(루프·Orca가 만든 것, 없으면 빈 값)
 # $5 백엔드 워크스페이스 id — 비면(멈춘 실행의 것이라 모른다) 워크트리 경로로 찾아 닫는다(backend_worktree_sweep)
 ticket_cleanup() {
@@ -4858,39 +4884,257 @@ ticket_cleanup() {
   [[ -z "$branch" ]] || git -C "$ROOT" push -q origin --delete "${branch}" &gt;/dev/null 2&gt;&amp;1 || true
 }
 
-# 이슈 $1의 멈춤 기록에 해결을 표시한다(resolved_at·resolution·resolved_pr) — 시작할 때의 훑기(sweep_merged_stops)가 다시 보지 않는다.
-# $2 merged-by-loop(루프가 병합) | merged-outside-loop(멈춘 뒤 루프 밖에서 병합), $3 PR
-stops_resolve() {
-  local n="$1" how="$2" pr="${3:-}" dir="${ROOT}/.ticket-loop/stops" f now
-  [[ -d "$dir" ]] || return 0
+# JSON 기록 $1을 jq 필터로 제자리에서 고친다(나머지 인자는 jq에 그대로) — .tmp에 쓰고 mv. 못 쓰면 기록을 그대로 두고 비0
+record_edit() {
+  local f="$1"; shift
+  if jq "$@" "$f" &gt; "$f.tmp" 2&gt;/dev/null; then mv -f "$f.tmp" "$f"; else rm -f "$f.tmp"; return 1; fi
+}
+
+# $1 디렉터리의 기록 가운데 이슈 $3의 미해결 기록에 해결을 표시한다(resolved_at·resolution·resolved_pr) — 훑기(sweep_merged)가 다시 보지 않는다.
+# $2 경고에 적을 기록 이름, $4 merged-by-loop(루프가 병합) | merged-outside-loop(루프 밖에서 병합), $5 PR
+records_resolve() {
+  local dir="$1" what="$2" n="$3" how="$4" pr="${5:-}" f now
+  [[ -n "$dir" &amp;&amp; -d "$dir" ]] || return 0
   now="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   for f in "$dir"/*.json; do
     [[ -f "$f" &amp;&amp; "$f" != *.verdict.json ]] || continue
     jq -e --argjson n "$n" '.issue == $n and .resolved_at == null' "$f" &gt;/dev/null 2&gt;&amp;1 || continue
-    if jq --arg at "$now" --arg how "$how" --arg pr "$pr" \
-         '. + {resolved_at: $at, resolution: $how, resolved_pr: (if $pr == "" then null else ($pr | tonumber) end)}' "$f" &gt; "$f.tmp" 2&gt;/dev/null; then
-      mv -f "$f.tmp" "$f"
-    else
-      rm -f "$f.tmp"; log warn "#${n}: could not mark the stop record resolved (${f#"$ROOT"/})"
+    record_edit "$f" --arg at "$now" --arg how "$how" --arg pr "$pr" \
+        '. + {resolved_at: $at, resolution: $how, resolved_pr: (if $pr == "" then null else ($pr | tonumber) end)}' \
+      || log warn "#${n}: could not mark the ${what} resolved (${f#"$ROOT"/})"
+  done
+}
+# 이슈 $1의 멈춤 기록 / 병합 대기 기록. $2 어떻게(위), $3 PR
+stops_resolve() { records_resolve "${ROOT}/.ticket-loop/stops" "stop record" "$@"; }
+awaiting_resolve() { records_resolve "${AWAIT_DIR:-}" "awaiting-merge record" "$@"; }
+
+# ----- 병합 대기 기록 -----
+# --no-merge로 돌린 티켓은 CI 통과까지만 하고 병합을 사람에게 남긴다(병합 대기). 멈춤이 아니라 멈춤 기록이 없어, 사람이 그 PR을 병합해도 그 티켓 몫을
+# 받아 정리할 곳이 없었다(#81). 실측(소비 저장소, 0.9.37, cmux, 2026-12-25): 번호 아홉 개를 --no-merge로 돌리자 워크트리만 약 20GB와 워커 세션
+# (cmux 워크스페이스·claude·Playwright MCP 프로세스) 아홉 개가 남았고, 그 병합들은 병합 뒤 검증을 거치지 않았다. 그래서 그 갈래가 기록 하나를 남기고
+# 훑기(sweep_merged)가 멈춤 기록과 함께 본다. 기록은 AWAIT_DIR/&lt;시각&gt;-&lt;이슈&gt;.json이다 — .git 안이라 커밋되지 않고 git status에 뜨지 않는다.
+# 멈춤 기록 디렉터리에는 두지 않는다: /loop-triage가 "가장 최근 기록"으로 이것을 멈춤으로 집는다. 티켓 기록(RECORDS_FILE)의 no-merge 줄과도
+# 별개다 — 그 줄은 LOG_FILE=/dev/null이면 쓰이지 않고 워크트리·백엔드·CI 확인 head·해결 표시가 없다(0.9.37까지의 --no-merge가 남긴 티켓은
+# 기록이 없어 훑지 않는다 — ticket-state.sh가 찍는 명령으로 손 정리한다).
+#   repo · issue · pr · spec(없으면 null)    worker_worktree · worktree_branch(워크트리를 만들 때의 브랜치)    backend · workspace(백엔드 워크스페이스 id)
+#   ci_head  루프가 CI 통과를 확인한 PR head — 병합 경로가 pm_add에 넘기는 그 값(ci_passed_at_head). CI가 붙지 않은 PR이나 그 설정이 꺼진 실행은 null
+#   resolved_at · resolution · resolved_pr  해결 표시(멈춤 기록과 같은 이름, 처음에는 null)
+#   merge_seen_at  병합은 알아챘지만 워크트리를 남긴 때(awaiting_keep) — 라벨·스펙·검증 창은 그때 한 번만 하고, 기록은 미해결로 둔다
+# 해결 표시와 merge_seen_at은 그 병합을 창에 넣어 저장한 뒤에 적는다(sweep_flush) — 그 사이에 루프가 죽어도 그 병합이 검증 없이 넘어가지 않게
+# $1 이슈 $2 PR $3 워크트리 경로 $4 워크트리를 만들 때의 브랜치 $5 백엔드 워크스페이스 id $6 CI 확인 head. 쓰지 못하면 비0
+write_awaiting_record() {
+  local n="$1" pr="$2" id file spec
+  id="$(date '+%Y%m%d-%H%M%S')-${n}"; file="${AWAIT_DIR}/${id}.json"
+  spec="$(spec_of_ticket "$n")"
+  mkdir -p "$AWAIT_DIR" 2&gt;/dev/null || return 1
+  jq -n --arg id "$id" --arg created "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --arg repo "${OWNER_REPO:-}" --argjson issue "$n" --argjson pr "$pr" \
+    --arg spec "${spec:-0}" --arg wt "${3:-}" --arg branch "${4:-}" --arg backend "${BACKEND:-}" --arg ws "${5:-}" --arg ci "${6:-}" '
+    def str: if . == "" then null else . end;
+    {id: $id, created_at: $created, repo: ($repo | str), issue: $issue, pr: $pr, spec: (if $spec == "" or $spec == "0" then null else ($spec | tonumber) end),
+     worker_worktree: ($wt | str), worktree_branch: ($branch | str), backend: ($backend | str), workspace: ($ws | str), ci_head: ($ci | str),
+     resolved_at: null, resolution: null, resolved_pr: null}' 2&gt;/dev/null &gt; "$file" || { rm -f "$file" 2&gt;/dev/null; return 1; }
+}
+
+# 병합 대기 티켓의 워크트리 $1을 남겨야 하나 — 사람이 이어 쓰라고 남긴 것이라 지우기 전에 본다(멈춘 티켓의 워크트리는 전처럼 묻지 않고 지운다).
+# 남길 이유가 있으면 0이고 AWAIT_KEEP_WHY에 그 이유: 커밋 안 된 변경(추적 파일의 변경과 무시되지 않는 미추적 파일 — progress_dirty와 같은 판정),
+# 또는 HEAD에 병합된 PR의 head($2)에 없는 커밋(올리지 않은 커밋). HEAD가 PR head보다 뒤처졌을 뿐이면(GitHub의 "Update branch", 다른 곳에서의
+# push) 이유가 아니다. PR head가 로컬에 없으면(원격 브랜치가 지워짐) 받아 와서 보고, 그래도 판정하지 못하면 남긴다. 디렉터리가 없으면 볼 것이 없다(1).
+# 정리는 그 티켓의 로컬 브랜치와 PR의 원격 브랜치를 지우므로, PR head에 없는 커밋은 올렸더라도 그 브랜치와 함께 사라진다 — 그래서 병합 뒤에 그
+# 워크트리에서 커밋만 해 두면 계속 남긴다. 풀리는 길은 워크트리가 PR head 그대로 깨끗해지거나(그 작업을 stash·다른 브랜치로 옮기거나 버림) 사람이
+# 워크트리를 직접 지우는 것이다. AWAIT_KEEP_KIND는 이유의 종류(changes | commits | unknown) — 종류가 바뀌면 다시 알린다. $3 PR
+AWAIT_KEEP_WHY=""; AWAIT_KEEP_KIND=""
+awaiting_keep() {
+  local wt="$1" pr_head="$2" pr="$3" files cnt names ahead
+  AWAIT_KEEP_WHY=""; AWAIT_KEEP_KIND=""
+  [[ -n "$wt" &amp;&amp; -d "$wt" ]] || return 1
+  files="$(progress_dirty "$wt" || true)"
+  if [[ -n "$files" ]]; then
+    cnt="$(grep -c . &lt;&lt;&lt;"$files" || true)"
+    names="$(head -n 3 &lt;&lt;&lt;"$files" | paste -sd ',' - | sed 's/,/, /g')"
+    [[ "$cnt" -le 3 ]] || names+=" +$((cnt - 3)) more"
+    AWAIT_KEEP_WHY="${cnt} uncommitted file$([[ "$cnt" -eq 1 ]] || echo s) (${names})"; AWAIT_KEEP_KIND=changes
+    return 0
+  fi
+  if [[ -n "$pr_head" ]] &amp;&amp; ! git -C "$ROOT" cat-file -e "${pr_head}^{commit}" 2&gt;/dev/null; then
+    git -C "$ROOT" fetch -q origin "$pr_head" 2&gt;/dev/null || git -C "$ROOT" fetch -q origin "refs/pull/${pr}/head" 2&gt;/dev/null || true
+  fi
+  if [[ -z "$pr_head" ]] || ! ahead="$(git -C "$wt" rev-list --count "${pr_head}..HEAD" 2&gt;/dev/null)" || [[ ! "$ahead" =~ ^[0-9]+$ ]]; then
+    AWAIT_KEEP_WHY="commits the loop could not compare with the head of PR #${pr}"; AWAIT_KEEP_KIND=unknown
+    return 0
+  fi
+  [[ "$ahead" -gt 0 ]] || return 1
+  AWAIT_KEEP_WHY="${ahead} commit$([[ "$ahead" -eq 1 ]] || echo s) not in the head of PR #${pr}"; AWAIT_KEEP_KIND=commits
+}
+
+# ----- 훑기 -----
+# 훑기 — 루프 밖에서 병합된 티켓(병합 대기 티켓·멈춘 티켓)을 찾아 그 티켓이 남긴 것을 정리하고 그 병합을 병합 뒤 검증 창에 넣는 일(sweep_merged).
+#   SWEEP_QUEUE    이번 훑기가 창에 넣기로 한 병합, 한 줄에 "이슈&lt;탭&gt;PR&lt;탭&gt;병합 커밋&lt;탭&gt;CI 확인 head&lt;탭&gt;병합 시각" — 끝에 병합된 순서로 넣는다(sweep_flush)
+#   SWEEP_MARKS    창에 넣어 저장한 뒤에 기록에 남길 표시, 한 줄에 "resolve&lt;탭&gt;이슈&lt;탭&gt;어떻게&lt;탭&gt;PR" 또는 "seen&lt;탭&gt;기록 파일"(sweep_flush)
+#   SWEEP_TAKEN    이번 훑기에서 병합 대기 쪽이 맡은 이슈들(정리함·워크트리를 남김·PR이 아직 열려 있음·조회 실패로 미룸) — 멈춤 기록 쪽이 건너뛴다
+#   SWEEP_FETCHED  이번 훑기가 기본 브랜치를 이미 받아 왔나(병합 커밋과 그 부모를 읽으려고 — 한 번만)
+#   SWEEP_NOTE     sweep_after_merge가 남기는 로그 꼬리(검증 창에 넣었나)
+#   AWAIT_WARNED   이번 실행에서 "워크트리를 남긴다"고 이미 알린 "이슈:이유의 종류"들 — 티켓 사이의 훑기마다 되풀이하지 않는다
+SWEEP_QUEUE=""; SWEEP_MARKS=""; SWEEP_TAKEN=""; SWEEP_FETCHED=0; SWEEP_NOTE=""; AWAIT_WARNED=""
+
+# 그 티켓이 남긴 것을 로그 한 줄에 적을 꼴로 — 백엔드 워크스페이스, 워크트리, 로컬 브랜치, 원격 브랜치.
+# $1 워크트리 경로(모르면 빈 값) $2 PR의 head 브랜치 $3 워크트리를 만들 때의 브랜치
+ticket_leftovers() {
+  local wt_path="$1" branch="$2" wt_branch="$3" left="" b
+  if [[ -n "$wt_path" ]]; then
+    [[ -z "$(backend_worktree_find "$wt_path" 2&gt;/dev/null || true)" ]] || left+="the ${BACKEND_NAME} workspace"
+    [[ ! -d "$wt_path" ]] || left+="${left:+, }the worktree ${wt_path}"
+  fi
+  for b in "$branch" "$wt_branch"; do
+    [[ -n "$b" &amp;&amp; ", ${left}," != *", local branch ${b},"* ]] || continue
+    ! git -C "$ROOT" show-ref --verify -q "refs/heads/${b}" || left+="${left:+, }local branch ${b}"
+  done
+  [[ -z "$branch" ]] || ! git -C "$ROOT" ls-remote --exit-code --heads origin "refs/heads/${branch}" &gt;/dev/null 2&gt;&amp;1 || left+="${left:+, }origin/${branch}"
+  printf '%s' "$left"
+}
+
+# 루프 밖 병합의 뒤처리 가운데 정리 말고 나머지 — 루프가 직접 병합했을 때 run_ticket이 하는 일이다: IN_REVIEW_LABEL·STOPPED_LABEL을 떼고, 그 병합이
+# 스펙을 끝냈으면 스펙을 닫고 창에 적고, 병합 커밋을 병합 뒤 검증 창에 넣는다 — 창이 찼거나 실행이 끝날 때 평소처럼 검증한다(훑기는 검증을 돌리지 않는다).
+# 넣지 않는 경우: 이미 창에 있음, 통과한 검증(PM_BASE)이 덮은 커밋, CI가 붙지 않는 문서 PR(스펙을 끝낸 것은 넣는다 — run_ticket과 같은 조건),
+# 검증이 꺼진 실행. 넣을 것은 SWEEP_QUEUE에 모아 두고 결과 문구를 SWEEP_NOTE에 남긴다.
+# $1 이슈 $2 PR $3 병합 커밋 $4 CI 확인 head(없으면 빈 값) $5 병합 시각 $6 기록의 스펙(없으면 GitHub의 부모 이슈를 묻는다)
+sweep_after_merge() {
+  local n="$1" pr="$2" commit="${3:-}" ci="${4:-}" at="${5:-}" spec="${6:-}"
+  SWEEP_NOTE=""
+  gh issue edit "$n" --remove-label "$IN_REVIEW_LABEL" &gt;/dev/null 2&gt;&amp;1 || true
+  gh issue edit "$n" --remove-label "$STOPPED_LABEL" &gt;/dev/null 2&gt;&amp;1 || true
+  [[ -n "$spec" ]] || spec="$(PARENT="" spec_of_ticket "$n")"
+  close_spec_if_done "$spec"
+  if [[ $POST_MERGE -ne 1 ]]; then SWEEP_NOTE="the post-merge check is off, so the merge is not queued for it"; return 0; fi
+  [[ $SWEEP_FETCHED -eq 1 ]] || { git -C "$ROOT" fetch -q origin "$BASE_BRANCH" || true; SWEEP_FETCHED=1; }   # 병합 커밋과 그 부모(창의 시작)를 읽으려고
+  if grep -q "^${n}"$'\t' &lt;&lt;&lt;"$PM_PENDING"$'\n'"$SWEEP_QUEUE"; then SWEEP_NOTE="already waiting for the post-merge check"
+  elif [[ -n "$commit" &amp;&amp; -n "$PM_BASE" ]] &amp;&amp; git -C "$ROOT" merge-base --is-ancestor "$commit" "$PM_BASE" 2&gt;/dev/null; then
+    SWEEP_NOTE="a passed post-merge check already covers the merge"
+  elif ci_expected "$pr" || spec_closed_this_run "$spec"; then
+    SWEEP_QUEUE+="${n}"$'\t'"${pr}"$'\t'"${commit}"$'\t'"${ci}"$'\t'"${at}"$'\n'; SWEEP_NOTE="queued for the post-merge check"
+  else SWEEP_NOTE="not queued for the post-merge check (path excluded from CI)"
+  fi
+  pm_spec_closed "$spec"
+}
+
+# 훑기의 마무리. 이번 훑기가 창에 넣기로 한 병합들을 병합된 순서로 넣는다(병합 대기 쪽과 멈춤 기록 쪽을 한데 모아) — 창이 비어 있었다면 창의 시작이
+# 가장 이른 병합의 부모가 되어, 묶음 검증이 실패했을 때의 이분 탐색(pm_bisect) 범위에 모두 든다. 그다음에 기록의 표시(해결·merge_seen_at)를 적는다 —
+# 창을 저장(pm_add → pm_save)한 뒤다. 그 사이에 루프가 죽으면(Ctrl-C·kill) 기록이 미해결로 남아 다음 훑기가 그 병합을 다시 창에 넣는다. 거꾸로
+# 표시를 먼저 적으면 그 병합은 검증 없이 넘어간다
+sweep_flush() {
+  local line lines=() marks=()
+  if [[ -n "$SWEEP_QUEUE" ]]; then
+    while IFS= read -r line; do [[ -z "$line" ]] || lines+=("$line"); done &lt; &lt;(sort -s -t $'\t' -k5,5 &lt;&lt;&lt;"$SWEEP_QUEUE")
+    for line in ${lines[@]+"${lines[@]}"}; do
+      pm_add "$(cut -f1 &lt;&lt;&lt;"$line")" "$(cut -f2 &lt;&lt;&lt;"$line")" "$(cut -f3 &lt;&lt;&lt;"$line")" "$(cut -f4 &lt;&lt;&lt;"$line")"
+    done
+    SWEEP_QUEUE=""
+  fi
+  while IFS= read -r line; do [[ -z "$line" ]] || marks+=("$line"); done &lt;&lt;&lt;"$SWEEP_MARKS"
+  SWEEP_MARKS=""
+  for line in ${marks[@]+"${marks[@]}"}; do
+    case "$(cut -f1 &lt;&lt;&lt;"$line")" in
+      resolve)
+        stops_resolve "$(cut -f2 &lt;&lt;&lt;"$line")" "$(cut -f3 &lt;&lt;&lt;"$line")" "$(cut -f4 &lt;&lt;&lt;"$line")"
+        awaiting_resolve "$(cut -f2 &lt;&lt;&lt;"$line")" "$(cut -f3 &lt;&lt;&lt;"$line")" "$(cut -f4 &lt;&lt;&lt;"$line")" ;;
+      seen) record_edit "$(cut -f2- &lt;&lt;&lt;"$line")" --arg at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '. + {merge_seen_at: $at}' || true ;;
+    esac
+  done
+}
+
+# 해결 표시가 없는 이 저장소의 병합 대기 기록을 훑어, 기록의 PR이 병합됐고 이슈가 닫힌 것에 멈춘 티켓(#67)과 같은 일을 한다:
+#   - 정리(ticket_cleanup의 순서) — 기록의 워크스페이스 id로 먼저 닫아 보고(backend_workspace_close — 뒤의 실행에서는 낡았을 수 있다), 남은 것은
+#     워크트리 경로로 찾아 닫는다. 다른 백엔드에서 남긴 기록이면 그쪽 워크스페이스는 알리기만 한다. 백엔드 앱이 답하지 않으면(backend_workspaces_ok)
+#     그 티켓을 다음 훑기로 미룬다 — git 쪽만 지우고 해결로 표시하면 워크스페이스와 그 안의 워커 프로세스가 영영 남는다
+#   - 라벨·스펙·검증 창(sweep_after_merge) — 기록의 CI 확인 head를 함께 넣어 같은 트리 건너뛰기(#73)가 적용되게 한다
+#   - 기록에 해결 표시(merged-outside-loop). 그 이슈의 나머지 미해결 기록(병합 대기·멈춤)도 함께 표시한다
+# 지우기 전에 워크트리를 본다(awaiting_keep). 남길 이유가 있으면 그 티켓의 워크스페이스·워크트리·로컬·원격 브랜치를 모두 그대로 두고(그 세션을 사람이
+# 쓰고 있을 수 있다) 경고 한 줄을 남긴다 — 라벨·스펙·검증 창은 하고(merge_seen_at으로 한 번만) 기록은 미해결로 둬, 조건이 풀린 뒤의 훑기가 정리한다.
+# 건드리지 않는 것: PR이 열려 있음, 병합 없이 닫힘, 병합됐는데 이슈가 열려 있음. 같은 이슈의 기록이 여럿이면 나중 기록부터 보아 병합된 PR의 기록으로
+# 처리한다. GitHub 조회가 실패하면 경고 한 줄 뒤 건너뛴다 — 기록이 그대로라 다음 훑기가 다시 본다. 미해결 기록이 없으면 GitHub를 부르지 않는다.
+# 이 고리가 본 이슈는 SWEEP_TAKEN에 넣어 멈춤 기록 쪽이 건너뛰게 한다(그쪽은 워크트리를 묻지 않고 지운다) — 기록의 PR이 병합 없이 닫힌 것만 빼고:
+# 그 기록은 낡은 것이라, 그 이슈가 다른 PR로 병합됐으면 멈춤 기록 쪽이 정리한다. --dry-run은 무엇을 할지만 찍는다
+sweep_merged_awaiting() {
+  local f open="" line lines=() n seen="" facts row info pr pr_state issue_state branch pr_head commit merged_at
+  local rec_wt rec_branch rec_backend rec_ws rec_ci rec_spec rec_seen keep left note head queue_note
+  [[ -n "${AWAIT_DIR:-}" &amp;&amp; -d "$AWAIT_DIR" ]] || return 0
+  for f in "$AWAIT_DIR"/*.json; do
+    [[ -f "$f" ]] || continue
+    open+="$(jq -r --arg f "$f" --arg repo "$OWNER_REPO" \
+      'select(.issue != null and .pr != null and .resolved_at == null and ((.repo // $repo) == $repo)) | "\(.issue)\t\(.created_at // "-")\t\($f)"' "$f" 2&gt;/dev/null || true)"$'\n'
+  done
+  [[ -n "${open//$'\n'/}" ]] || return 0
+  # 이슈 번호순, 같은 이슈 안에서는 나중 기록부터. 목록을 먼저 배열에 담는다 — 고리 안의 gh·git·백엔드 CLI가 stdin을 읽어 다음 기록을 먹지 않게
+  while IFS= read -r line; do [[ -z "$line" ]] || lines+=("$line"); done &lt; &lt;(sort -t $'\t' -k1,1n -k2,2r &lt;&lt;&lt;"$open")
+  for line in ${lines[@]+"${lines[@]}"}; do
+    n="$(cut -f1 &lt;&lt;&lt;"$line")"; f="$(cut -f3 &lt;&lt;&lt;"$line")"
+    [[ " ${seen} " != *" ${n} "* ]] || continue   # 이 이슈는 이번 훑기에서 병합된 PR의 기록으로 이미 다뤘다
+    facts="$(jq -r '.pr, (.worker_worktree // ""), (.worktree_branch // ""), (.backend // ""), (.workspace // ""), (.ci_head // ""), (.spec // ""), (.merge_seen_at // "")' "$f" 2&gt;/dev/null || true)"
+    { read -r pr; read -r rec_wt; read -r rec_branch; read -r rec_backend; read -r rec_ws; read -r rec_ci; read -r rec_spec; read -r rec_seen; } &lt;&lt;&lt;"$facts" || true
+    [[ "${pr:-}" =~ ^[0-9]+$ ]] || continue
+    info="$(gh pr view "$pr" --json state,headRefName,headRefOid,mergeCommit,mergedAt 2&gt;/dev/null)" \
+      || { SWEEP_TAKEN+=" ${n}"; log warn "#${n}: could not look up PR #${pr} (GitHub) — its awaiting-merge record is left for the next sweep"; continue; }
+    row="$(jq -r '(.state // ""), (.headRefName // ""), (.headRefOid // ""), (.mergeCommit.oid // ""), (.mergedAt // "")' &lt;&lt;&lt;"$info" 2&gt;/dev/null || true)"
+    { read -r pr_state; read -r branch; read -r pr_head; read -r commit; read -r merged_at; } &lt;&lt;&lt;"$row" || true
+    [[ "$pr_state" != CLOSED ]] || continue   # 병합 없이 닫힘 — 이 기록은 그대로 둔다(낡은 기록: 멈춤 기록 쪽이 그 이슈를 봐도 된다)
+    SWEEP_TAKEN+=" ${n}"
+    [[ "$pr_state" == MERGED ]] || continue   # 아직 열려 있다 — 병합 대기 중
+    issue_state="$(gh issue view "$n" --json state -q .state 2&gt;/dev/null)" \
+      || { log warn "#${n}: could not look up the issue (GitHub) — its awaiting-merge record is left for the next sweep"; continue; }
+    [[ "$issue_state" == CLOSED ]] || continue
+    seen+=" ${n}"
+    [[ "$branch" != "$BASE_BRANCH" ]] || branch=""
+    [[ "$rec_wt" != "$MAIN_WT" &amp;&amp; "$rec_wt" != "$ROOT" ]] || rec_wt=""
+    [[ "$rec_branch" != "HEAD" &amp;&amp; "$rec_branch" != "$BASE_BRANCH" ]] || rec_branch=""
+    head="#${n}: PR #${pr} was merged outside the loop after --no-merge"
+    keep=0; ! awaiting_keep "$rec_wt" "$pr_head" "$pr" || keep=1
+    [[ $keep -eq 1 ]] || left="$(ticket_leftovers "$rec_wt" "$branch" "$rec_branch")"
+    if [[ $DRY_RUN -eq 1 ]]; then
+      queue_note=""; [[ -n "$rec_seen" || $POST_MERGE -ne 1 ]] || queue_note=" and queues the merge for the post-merge check"
+      if [[ $keep -eq 1 ]]; then log "${head} — a real run leaves the worktree ${rec_wt} as it is (${AWAIT_KEEP_WHY})${queue_note}"
+      else log "${head} — a real run cleans up ${left:-nothing (nothing is left)}${queue_note}"; fi
+      continue
     fi
+    if [[ $keep -eq 0 ]]; then
+      if [[ -n "$rec_backend" &amp;&amp; "$rec_backend" != "$BACKEND" ]]; then
+        log warn "#${n}: the awaiting-merge record was written on the ${rec_backend} backend and this run uses ${BACKEND} — if a ${rec_backend} workspace is still open for it, close it yourself"
+      elif ! backend_workspaces_ok; then
+        log warn "${head}, but the ${BACKEND_NAME} app is not answering — what the ticket left is cleaned up at the next sweep"
+        continue
+      elif [[ -n "$rec_ws" ]]; then backend_workspace_close "$rec_ws" || true
+      fi
+      ticket_cleanup "$n" "$branch" "$rec_wt" "$rec_branch"
+    fi
+    note=""
+    if [[ -z "$rec_seen" ]]; then sweep_after_merge "$n" "$pr" "$commit" "$rec_ci" "$merged_at" "$rec_spec"; note="$SWEEP_NOTE"; fi
+    if [[ $keep -eq 1 ]]; then
+      [[ -n "$rec_seen" ]] || SWEEP_MARKS+="seen"$'\t'"${f}"$'\n'
+      if [[ " ${AWAIT_WARNED} " != *" ${n}:${AWAIT_KEEP_KIND} "* ]]; then
+        AWAIT_WARNED+=" ${n}:${AWAIT_KEEP_KIND}"
+        log warn "${head}, but its worktree ${rec_wt} has ${AWAIT_KEEP_WHY} — leaving the workspace, the worktree and the branches as they are${note:+ (${note})}. The next sweep cleans up once the worktree is clean at the PR head (stash that work or push it to another branch, or discard it — a commit left here keeps it) or once you remove the worktree. See: bash scripts/ticket-state.sh ${n}"
+      fi
+      continue
+    fi
+    SWEEP_MARKS+="resolve"$'\t'"${n}"$'\t'"merged-outside-loop"$'\t'"${pr}"$'\n'
+    log step "${head} — cleaned up ${left:-nothing (nothing was left)}${note:+; ${note}}"
   done
 }
 
 # 멈춘 티켓을 사람이 이어받아 루프 밖에서 병합하면, 다음 실행은 그 이슈를 대상으로 보지 않아 그 티켓 몫이 그대로 남았다(#67). 실측(pdmate
 # #153, 0.9.31): 사용량 한도로 멈춘 워커를 사람이 이어 PR을 병합한 뒤 rerun을 돌리자 "No tickets to process."로 끝났고, cmux 워크스페이스와
 # 그 안의 워커 프로세스(3시간째)·워커 워크트리·로컬·원격 브랜치가 남았으며 그 병합은 병합 뒤 검증을 거치지 않았다.
-# 시작할 때(대상 조회 전) 해결 표시가 없는 멈춤 기록을 훑어, 이슈가 닫혔고 그 티켓의 PR이 병합된 것에:
+# 해결 표시가 없는 멈춤 기록을 훑어, 이슈가 닫혔고 그 티켓의 PR이 병합된 것에:
 #   - 루프가 직접 병합했을 때와 같은 정리를 돌린다(ticket_cleanup). 워크스페이스는 id를 모르니 워크트리 경로로 찾는다
 #   - 병합 커밋을 병합 뒤 검증 창에 넣는다 — 창이 찼거나 실행이 끝날 때 평소처럼 검증한다. 그 병합이 스펙을 끝냈으면 스펙도 닫고 창에 적는다.
-#     이미 창에 있거나 통과한 검증(PM_BASE)이 덮은 커밋이면 넣지 않는다. 루프가 병합한 티켓(티켓 기록에 그 PR의 merged)도 넣지 않는다 —
-#     병합 뒤 검증 실패로 멈춘 기록이 그렇다(그 창은 PM_STATE_FILE에 남아 있다)
-#   - STOPPED_LABEL·IN_REVIEW_LABEL을 떼고, 기록에 해결을 표시한다(stops_resolve)
+#     이미 창에 있거나 통과한 검증(PM_BASE)이 덮은 커밋이면 넣지 않는다(sweep_after_merge). 루프가 병합한 티켓(티켓 기록에 그 PR의 merged)도 넣지
+#     않는다 — 병합 뒤 검증 실패로 멈춘 기록이 그렇다(그 창은 PM_STATE_FILE에 남아 있다)
+#   - STOPPED_LABEL·IN_REVIEW_LABEL을 떼고, 기록에 해결을 표시한다(stops_resolve). 그 이슈의 미해결 병합 대기 기록(다른 PR의 것)도 함께 표시한다
 # PR은 open_pr_for와 같은 규칙(head가 &lt;BRANCH_PREFIX&gt;N 이거나 N-로 시작) 또는 기록의 PR 번호로 찾는다 — 병합된 최근 300건 안에서.
 # 이슈가 열려 있거나 병합된 PR이 없으면(PR이 열려 있음·병합 없이 닫힘) 건드리지 않는다. --dry-run은 무엇을 할지만 찍는다.
-# 조회가 실패하면 멈추지 않고 건너뛴다 — 기록이 그대로라 다음 실행이 다시 본다
+# 조회가 실패하면 멈추지 않고 건너뛴다 — 기록이 그대로라 다음 훑기가 다시 본다. 병합 대기 쪽이 맡은 티켓(SWEEP_TAKEN)은 건너뛴다 — 여기는 워크트리를
+# 묻지 않고 지우므로, 같은 티켓에 멈춤 기록도 남아 있으면(멈춘 뒤 --no-merge로 다시 돌림) 병합 대기 쪽의 판정(워크트리를 남김·다음으로 미룸)이 무너진다
 sweep_merged_stops() {
   local dir="${ROOT}/.ticket-loop/stops" f open="" n prs="" files facts row rec_pr rec_wt rec_spec rec_backend
-  local pr branch commit how wt_path spec left note b fetched=0 head
+  local pr branch commit merged_at how wt_path left note head
   [[ -d "$dir" ]] || return 0
   for f in "$dir"/*.json; do
     [[ -f "$f" &amp;&amp; "$f" != *.verdict.json ]] || continue
@@ -4899,6 +5143,7 @@ sweep_merged_stops() {
   done
   [[ -n "${open//$'\n'/}" ]] || return 0
   for n in $(cut -f1 &lt;&lt;&lt;"$open" | grep . | sort -un); do
+    [[ " ${SWEEP_TAKEN} " != *" ${n} "* ]] || continue
     [[ "$(gh issue view "$n" --json state -q .state 2&gt;/dev/null || true)" == CLOSED ]] || continue
     if [[ -z "$prs" ]]; then
       prs="$(gh pr list --state merged --limit 300 --json number,headRefName,mergeCommit,mergedAt 2&gt;/dev/null)" \
@@ -4911,9 +5156,9 @@ sweep_merged_stops() {
     { read -r rec_pr; read -r rec_wt; read -r rec_spec; read -r rec_backend; } &lt;&lt;&lt;"$facts" || true
     row="$(jq -r --arg b "${BRANCH_PREFIX}${n}" --arg pr "${rec_pr:-}" '
       map(select((.number | tostring) == $pr or .headRefName == $b or (.headRefName | startswith($b + "-")))) | sort_by(.mergedAt) | last
-      | if . == null then empty else .number, .headRefName, (.mergeCommit.oid // "") end' &lt;&lt;&lt;"$prs" 2&gt;/dev/null || true)"
+      | if . == null then empty else .number, .headRefName, (.mergeCommit.oid // ""), (.mergedAt // "") end' &lt;&lt;&lt;"$prs" 2&gt;/dev/null || true)"
     [[ -n "$row" ]] || continue
-    { read -r pr; read -r branch; read -r commit; } &lt;&lt;&lt;"$row" || true
+    { read -r pr; read -r branch; read -r commit; read -r merged_at; } &lt;&lt;&lt;"$row" || true
     [[ "$branch" != "$BASE_BRANCH" ]] || branch=""
     how=merged-outside-loop
     if [[ -f "$RECORDS_FILE" ]] &amp;&amp; { grep '^{' "$RECORDS_FILE" || true; } \
@@ -4926,20 +5171,10 @@ sweep_merged_stops() {
       | awk -v s="/${BRANCH_PREFIX}${n}" 'length($0) &gt; length(s) &amp;&amp; substr($0, length($0) - length(s) + 1) == s { print; exit }' || true)"
     [[ -n "$wt_path" || -z "$WORKTREE_DIR" ]] || wt_path="${WORKTREE_DIR}/${BRANCH_PREFIX}${n}"
     [[ "$wt_path" != "$MAIN_WT" &amp;&amp; "$wt_path" != "$ROOT" ]] || wt_path=""
-    # 남은 것 — 로그 한 줄에 적는다
-    left=""
-    if [[ -n "$wt_path" ]]; then
-      # 다른 백엔드에서 멈춘 기록이면 그쪽 워크스페이스는 이 실행이 닫지 못한다 — 알리기만 한다
-      [[ -z "${rec_backend:-}" || "$rec_backend" == "$BACKEND" ]] \
-        || log warn "#${n}: the stop was recorded on the ${rec_backend} backend and this run uses ${BACKEND} — if a ${rec_backend} workspace is still open for it, close it yourself"
-      [[ -z "$(backend_worktree_find "$wt_path" 2&gt;/dev/null || true)" ]] || left+="the ${BACKEND_NAME} workspace"
-      [[ ! -d "$wt_path" ]] || left+="${left:+, }the worktree ${wt_path}"
-    fi
-    for b in "$branch" "${BRANCH_PREFIX}${n}"; do
-      [[ -n "$b" &amp;&amp; ", ${left}," != *", local branch ${b},"* ]] || continue
-      ! git -C "$ROOT" show-ref --verify -q "refs/heads/${b}" || left+="${left:+, }local branch ${b}"
-    done
-    [[ -z "$branch" ]] || ! git -C "$ROOT" ls-remote --exit-code --heads origin "refs/heads/${branch}" &gt;/dev/null 2&gt;&amp;1 || left+="${left:+, }origin/${branch}"
+    # 다른 백엔드에서 멈춘 기록이면 그쪽 워크스페이스는 이 실행이 닫지 못한다 — 알리기만 한다
+    [[ -z "$wt_path" || -z "${rec_backend:-}" || "$rec_backend" == "$BACKEND" ]] \
+      || log warn "#${n}: the stop was recorded on the ${rec_backend} backend and this run uses ${BACKEND} — if a ${rec_backend} workspace is still open for it, close it yourself"
+    left="$(ticket_leftovers "$wt_path" "$branch" "${BRANCH_PREFIX}${n}")"   # 남은 것 — 로그 한 줄에 적는다
     if [[ $how == merged-by-loop ]]; then
       # 루프가 병합한 티켓의 기록(병합 뒤 검증 실패로 멈춤 등) — 보통 남은 것이 없다. 조용히 해결만 표시한다
       [[ -n "$left" ]] || { [[ $DRY_RUN -eq 1 ]] || stops_resolve "$n" "$how" "$pr"; continue; }
@@ -4953,28 +5188,21 @@ sweep_merged_stops() {
     fi
     ticket_cleanup "$n" "$branch" "$wt_path" "${BRANCH_PREFIX}${n}"
     note=""
-    if [[ $how == merged-outside-loop ]]; then
-      gh issue edit "$n" --remove-label "$IN_REVIEW_LABEL" &gt;/dev/null 2&gt;&amp;1 || true
-      gh issue edit "$n" --remove-label "$STOPPED_LABEL" &gt;/dev/null 2&gt;&amp;1 || true
-      spec="${rec_spec:-}"; [[ -n "$spec" ]] || spec="$(PARENT="" spec_of_ticket "$n")"
-      close_spec_if_done "$spec"
-      if [[ $POST_MERGE -eq 1 ]]; then
-        [[ $fetched -eq 1 ]] || { git -C "$ROOT" fetch -q origin "$BASE_BRANCH" || true; fetched=1; }   # 병합 커밋과 그 부모(창의 시작)를 읽으려고
-        if grep -q "^${n}"$'\t' &lt;&lt;&lt;"$PM_PENDING"; then note="already waiting for the post-merge check"
-        elif [[ -n "$commit" &amp;&amp; -n "$PM_BASE" ]] &amp;&amp; git -C "$ROOT" merge-base --is-ancestor "$commit" "$PM_BASE" 2&gt;/dev/null; then
-          note="a passed post-merge check already covers the merge"
-        elif ci_expected "$pr" || spec_closed_this_run "$spec"; then   # run_ticket과 같은 조건 — CI가 안 붙는 문서 PR은 창에 넣지 않는다
-          pm_add "$n" "$pr" "$commit"; note="queued for the post-merge check"
-        else note="not queued for the post-merge check (path excluded from CI)"
-        fi
-        pm_spec_closed "$spec"
-      else
-        note="the post-merge check is off, so the merge is not queued for it"
-      fi
-    fi
-    stops_resolve "$n" "$how" "$pr"
+    if [[ $how == merged-outside-loop ]]; then sweep_after_merge "$n" "$pr" "$commit" "" "$merged_at" "${rec_spec:-}"; note="$SWEEP_NOTE"; fi
+    SWEEP_MARKS+="resolve"$'\t'"${n}"$'\t'"${how}"$'\t'"${pr}"$'\n'
     log step "${head} — cleaned up ${left:-nothing (nothing was left)}${note:+; ${note}}"
   done
+}
+
+# 훑기 한 번 — 병합 대기 기록과 멈춤 기록을 함께 본다. 도는 때는 셋이다: 시작할 때(대상 조회 전), 티켓 사이(다음 티켓을 시작하기 전 — 번호 여럿을
+# --no-merge로 돌리면 사람은 실행이 도는 동안 병합한다), 실행 끝(스펙 닫기·끝 검증 전 — 여기서 창에 든 병합은 끝 검증이 덮는다). 창에 넣기만 하고
+# 검증은 돌리지 않는다 — 평소 규칙대로 루프의 다음 병합 뒤(pm_due)나 실행 끝(pm_flush_end)에 돈다. 병합 대기 쪽을 먼저 본다(SWEEP_TAKEN).
+# 훑기는 루프를 멈추지 않는다: 조회 실패·백엔드 앱 무응답은 건너뛰고 다음 훑기에 맡긴다
+sweep_merged() {
+  SWEEP_QUEUE=""; SWEEP_MARKS=""; SWEEP_TAKEN=""; SWEEP_FETCHED=0
+  sweep_merged_awaiting
+  sweep_merged_stops
+  sweep_flush
 }
 
 # ---------- 티켓 하나 ----------
@@ -5091,7 +5319,12 @@ run_ticket() {
   CUR_CI_SEC="$ci_sec"
 
   if [[ $NO_MERGE -eq 1 ]]; then
-    log step "#${n}: --no-merge — merge PR #${pr} yourself. The worktree is kept (${wt})."
+    # 병합 대기 — 멈춤이 아니다(멈춤 기록·알림 없음). 기록을 남겨 두면 사람이 병합한 뒤 훑기(sweep_merged)가 이 티켓 몫을 정리한다(#81).
+    # 못 써도 루프는 다음 티켓으로 간다
+    local await_note=" Once it is merged and the issue is closed, the loop cleans up after it (before the next ticket, at the end of the run, or when the next run starts)."
+    write_awaiting_record "${n}" "${pr}" "${wt_path}" "$orca_branch" "${wt}" "$CI_HEAD" \
+      || { await_note=""; log warn "#${n}: could not write the awaiting-merge record (${AWAIT_DIR}) — the loop will not clean up after PR #${pr} is merged. Clean up by hand then: bash scripts/ticket-state.sh ${n}"; }
+    log step "#${n}: --no-merge — merge PR #${pr} yourself. The worktree is kept (${wt}).${await_note}"
     record_ticket "no-merge"; CUR_N=""; STOP_ISSUE=""; rm -f "$IDLE_FP_FILE" "$LIMIT_WAIT_FILE"
     return 0
   fi
@@ -5108,7 +5341,8 @@ run_ticket() {
   fi
   gh issue edit "${n}" --remove-label "$IN_REVIEW_LABEL" &gt;/dev/null 2&gt;&amp;1 || true
   gh issue edit "${n}" --remove-label "$STOPPED_LABEL" &gt;/dev/null 2&gt;&amp;1 || true   # 지난 실행이 멈추며 붙인 라벨(코멘트는 기록으로 남는다)
-  stops_resolve "${n}" merged-by-loop "${pr}"   # 이 티켓의 지난 멈춤 기록 — 다음 실행의 훑기(sweep_merged_stops)가 다시 보지 않게
+  stops_resolve "${n}" merged-by-loop "${pr}"   # 이 티켓의 지난 멈춤 기록 — 다음 훑기(sweep_merged)가 다시 보지 않게
+  awaiting_resolve "${n}" merged-by-loop "${pr}"   # 지난 --no-merge 실행의 병합 대기 기록(그 PR은 병합 없이 닫혔다)도
   local spec; spec="$(spec_of_ticket "${n}")"
   close_spec_if_done "$spec"
 
@@ -5160,7 +5394,7 @@ KIT_VERSION="$(kit_version)"
 kit_banner "ticket-loop-kit ${KIT_VERSION}"
 backend_check
 pm_load
-sweep_merged_stops   # 멈춘 뒤 루프 밖에서 병합된 티켓의 정리·검증 창(#67) — 대상 조회 전에
+sweep_merged   # 루프 밖에서 병합된 티켓(멈춘 티켓 #67·병합 대기 티켓 #81)의 정리·검증 창 — 대상 조회 전에
 # 시작 전에는 사람이 앞에 있다 — 조회가 실패하면 바로 멈추고, 후보 0행(2)은 재확인 없이 빈 목록 그대로다(재확인은 티켓 사이 — pick_next_targets).
 # 번호 지정이면 먼저 번호마다 상태·스펙 여부를 본다(닫힌 번호는 빼고, 스펙 이슈면 멈춘다 — #46·#53)
 [[ $TICKETS_GIVEN -eq 0 ]] || given_tickets_check
@@ -5269,12 +5503,17 @@ while :; do
     done &lt;&lt;&lt;"$targets"
     [[ -n "${n}" ]] || { log "No more tickets to process."; break; }
   fi
+  # 티켓 사이의 훑기(#81) — 앞 티켓이 도는 동안 사람이 병합한 것을 다음 티켓을 시작하기 전에 정리하고 창에 넣는다. 훑기는 루프를 멈추지 않는다
+  # (뒤에 || true 를 붙여 부르면 bash가 그 함수 안에서 set -e를 보지 않는다 — 실패한 명령이 있어도 루프가 끝나지 않는다)
+  [[ $done_count -eq 0 ]] || sweep_merged &lt;/dev/null || true
   run_ticket "${n}" "${title}" &lt;/dev/null
   PROCESSED="${PROCESSED} ${n}"
   done_count=$((done_count + 1)); TICKET_IDX=$((TICKET_IDX + 1))
   [[ $MAX -eq 0 || $done_count -lt $MAX ]] || { log "--max $MAX reached"; break; }
 done
 
+# 실행 끝의 훑기(#81) — 마지막 티켓이 도는 동안 사람이 병합한 것. 여기서 창에 든 병합은 바로 아래 끝 검증이 덮는다
+sweep_merged &lt;/dev/null || true
 # 스펙을 닫은 뒤 남은 창을 검증한다 — 여기서 처음 닫히는 스펙(사람이 마지막 티켓을 닫음·하위 이슈 반영 지연)도 그 검증이 SPEC_COMPLETE로 받게.
 # 창이 비었어도(POST_MERGE_EVERY=1) 그 스펙 번호를 싣고 통과한 검증이 이번 실행에 없었으면 그 번호로 한 번 돈다(#34)
 close_spec_if_done "$PARENT"; pm_spec_closed "$PARENT"
@@ -5289,6 +5528,7 @@ notify "Ticket loop finished" "${done_count} done$([[ $TRIAGE_USED -eq 0 ]] || e
 <table class="dense">
   <tr><th style="width:22%">바뀐 곳</th><th>내용</th><th style="width:20%">계기</th></tr>
   <tr><th style="width:22%">바뀐 곳</th><th>내용</th><th style="width:20%">계기</th></tr>
+  <tr><td><code>--no-merge</code>로 남긴 티켓의 정리 (2.2 비용, 6장 실행 예, S3, 10.2·10.4, 부록 D)</td><td><code>--no-merge</code> 실행이 티켓마다 병합 대기 기록(<code>.git/ticket-loop-awaiting-merge/</code>)을 남기고, 루프가 멈춤 기록과 함께 훑는다 — 그 PR이 루프 밖에서 병합되고 이슈가 닫혔으면 워크스페이스·워크트리·브랜치·라벨을 정리하고 그 병합을 CI 확인 head와 함께 병합 뒤 검증 창에 넣는다. 훑는 때가 시작할 때 하나에서 셋(시작할 때·티켓 사이·실행 끝)이 됐다. 병합 대기 티켓의 워크트리에 커밋 안 된 변경이나 올리지 않은 커밋이 있으면 지우지 않고 알린다. <code>ticket-state.sh</code>에 병합 대기 칸이 생겼다.</td><td>키트 0.9.38 — 소비 저장소(2026-12-25, cmux): 번호 아홉 개를 <code>--no-merge</code>로 돌리면 사람이 병합한 뒤에도 워크트리 약 20GB와 워커 세션 아홉 개가 남았고, 그 병합들은 병합 뒤 검증을 거치지 않았다</td></tr>
   <tr><td>리뷰 반영 커밋 앞의 검증 (4장 11단계, FAQ, 부록 B)</td><td>워커는 전체 묶음(<code>verify</code>)을 첫 커밋 앞에서 한 번만 돌린다. 리뷰 반영 커밋 앞에서는 빠른 검사(새 자리 표시자 <code>__CHECK__</code> — lint·typecheck·format, 없으면 타입 검사와 같은 명령)와 그 커밋이 바꾼 테스트 파일만 돌리고 전체는 PR의 CI에 맡긴다. 반영이 크면(공유 코드, 동작이 늘어나는 Spec 지적) 그 앞에서도 전체를 돌린다. CI가 묶음을 다 돌지 않는 저장소는 <code>/setup-ticket-loop</code>가 전처럼 두 번 돌리는 문장으로 채운다. PR 본문 "검증"은 전체 묶음의 결과가 리뷰 반영 전 커밋의 것임과 리뷰 반영 앞 검사의 결과를 따로 적는다.</td><td>키트 0.9.37 — pdmate(2026-12-12): 두 번째 전체 묶음은 PR CI가 곧바로 되풀이했다. 빠른 검사로 바꾼 루프의 티켓 12건은 CI 수리 0건, 묶음 한 번 약 6분</td></tr>
   <tr><td>정체한 워커에게 알리고 멈추기 (6장 변수 표, 7장 2단계, R2, 부록 D)</td><td>idle 신호 없이 PR·수리를 기다리는 동안 세션 기록·워크트리(변경 내용)·화면이 새 설정 <code>STALL_SEC</code>(기본 1800초) 동안 그대로면 워커에게 한 번 알리고, 그 뒤에도 그대로면 티켓 제한 시간을 기다리지 않고 "PR 없이 멈춤"으로 멈춘다. 알림이 만든 화면·세션 기록 변화는 진행으로 세지 않고, 워커가 반응하면 처음부터 잰다. 사용량 한도·확인 창 화면과 수습 세션 대기는 보지 않는다. <code>0</code>이면 끈다.</td><td>키트 0.9.36 — rental-portal #976: 끝나지 않는 headless Chrome 스크립트를 백그라운드로 띄운 워커가 cmux lifecycle 빈 값 속에 3시간 31분 그대로였고, 루프는 4시간 타임아웃으로 멈췄다</td></tr>
   <tr><td>같은 트리면 병합 뒤 검증 건너뛰기 (6장 변수 표, 7장 6단계, 부록 D)</td><td>새 설정 <code>POST_MERGE_SKIP_SAME_TREE</code>(기본 0)를 1로 두면, 검증할 기본 브랜치 끝의 트리가 창의 마지막 병합에서 CI 통과를 확인한 PR head의 트리와 같을 때 병합 뒤 검증을 건너뛰고 통과로 다룬다. 스펙 끝 검증, CI가 붙지 않은 병합, 트리가 다른 경우(CI 뒤 push·사람의 병합), 수습 뒤 재검증은 늘 돌고 그 까닭을 한 줄 남긴다. CI에 없는 검사를 돌리는 저장소는 켜지 않는다.</td><td>키트 0.9.35 — pdmate 스펙 #279: 10건 모두 병합 트리가 CI를 통과한 PR head 트리와 같았는데 병합 뒤 검증이 같은 트리를 다시 돌려 스펙 하나에 약 41분이 들었고, #283에서는 main push CI와 겹쳐 시간 초과로 멈췄다</td></tr>

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-# 멈춘 티켓 하나의 상태를 한눈에 본다(이슈·PR·원격 브랜치·워크트리·워커 세션·루프 잠금).
+# 멈춘 티켓이나 병합 대기 티켓(--no-merge로 PR만 연 것) 하나의 상태를 한눈에 본다(이슈·PR·병합 대기 기록·원격 브랜치·워크트리·워커 세션·루프 잠금).
 # PR이 병합됐는데 남은 것이 있으면 정리 명령도 찍는다 — 찍기만 하고 지우지 않는다.
 # 판정표와 복구 절차: 「티켓 무인 루프 가이드북」 10장 (ticket-loop-kit docs/).
 #   bash scripts/ticket-state.sh 41
@@ -23,10 +23,13 @@ if [[ -z "${CMUX_CLI:-}" ]]; then
 fi
 TMUX_CLI="${TMUX_CLI:-tmux}"
 MAIN_WT="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
+# 병합 대기 기록 — 루프(ticket-loop.sh AWAIT_DIR)와 같은 자리다. .git 안이라 git status에 뜨지 않는다
+AWAIT_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/ticket-loop-awaiting-merge"
 
 echo "== 이슈"
-gh issue view "$n" --json state,labels,assignees \
-  -q '"\(.state) | 라벨: \([.labels[].name] | join(", ")) | 담당: \([.assignees[].login] | join(", "))"'
+issue_line="$(gh issue view "$n" --json state,labels,assignees \
+  -q '"\(.state) | 라벨: \([.labels[].name] | join(", ")) | 담당: \([.assignees[].login] | join(", "))"')"
+[[ -z "$issue_line" ]] || printf '%s\n' "$issue_line"
 echo "== 열린 선행 이슈"
 gh api "repos/${OWNER_REPO}/issues/${n}/dependencies/blocked_by" --paginate \
   --jq '.[] | select(.state == "open") | "#\(.number) \(.title)"' | sed 's/^/  /'
@@ -34,6 +37,50 @@ echo "== PR"
 prs="$(gh pr list --state all --limit 100 --json number,state,headRefName \
   | jq -r --arg b "$b" '.[] | select(.headRefName == $b or (.headRefName | startswith($b + "-"))) | "#\(.number) \(.state) \(.headRefName)"')"
 [[ -z "$prs" ]] || printf '%s\n' "$prs"
+
+# 훑기가 병합 대기 티켓의 워크트리를 지우지 않고 남길 이유 — ticket-loop.sh awaiting_keep과 같은 판정이다: 커밋 안 된 변경(무시되지 않는 미추적 파일 포함),
+# 또는 HEAD에 병합된 PR의 head에 없는 커밋(뒤처졌을 뿐이면 이유가 아니다. 정리가 그 브랜치를 지우므로 병합 뒤에 여기 해 둔 커밋도 남길 이유다).
+# 이유가 있으면 한 줄, 없으면 빈 값. $1 워크트리 $2 PR의 head $3 PR
+keep_why() {
+  local wt="$1" pr_head="$2" pr="$3" files cnt names ahead
+  [[ -n "$wt" && -d "$wt" ]] || return 0
+  files="$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null | sed -e 's/^...//' -e 's/.* -> //')"
+  if [[ -n "$files" ]]; then
+    cnt="$(grep -c . <<<"$files")"; names="$(head -n 3 <<<"$files" | paste -sd ',' - | sed 's/,/, /g')"
+    [[ "$cnt" -le 3 ]] || names+=" +$((cnt - 3))"
+    echo "커밋 안 된 변경 ${cnt}개 (${names})"; return 0
+  fi
+  if [[ -n "$pr_head" ]] && ! git cat-file -e "${pr_head}^{commit}" 2>/dev/null; then   # 원격 브랜치가 지워졌으면 받아 와서 본다(루프와 같다)
+    git fetch -q origin "$pr_head" 2>/dev/null || git fetch -q origin "refs/pull/${pr}/head" 2>/dev/null
+  fi
+  if [[ -z "$pr_head" ]] || ! ahead="$(git -C "$wt" rev-list --count "${pr_head}..HEAD" 2>/dev/null)" || [[ ! "$ahead" =~ ^[0-9]+$ ]]; then
+    echo "PR #${pr} 의 head 와 견주지 못한 커밋"; return 0
+  fi
+  [[ "$ahead" -eq 0 ]] || echo "PR #${pr} 의 head 에 없는 커밋 ${ahead}개"
+}
+# 이 티켓의 미해결 병합 대기 기록 — --no-merge로 CI 통과까지만 하고 병합을 사람에게 남긴 티켓이다. 기록의 PR과 그 상태, 훑기가 남길 워크트리면 그 이유.
+# 남은 것(워크스페이스·프로세스·워크트리·브랜치)은 아래 칸들이 보인다
+awaiting="$(cat "$AWAIT_DIR"/*.json 2>/dev/null | jq -rs --arg n "$n" 'map(select((.issue | tostring) == $n and .resolved_at == null)) | sort_by(.created_at)
+  | .[] | [.id // "", (.pr // "" | tostring), .worker_worktree // ""] | join("\u001f")' 2>/dev/null)"
+if [[ -n "$awaiting" ]]; then
+  echo "== 병합 대기"
+  while IFS=$'\037' read -r rec_id rec_pr rec_wt; do
+    [[ -n "$rec_pr" ]] || continue
+    info="$(gh pr view "$rec_pr" --json state,headRefOid 2>/dev/null </dev/null)" || info=""
+    pr_state="$(jq -r '.state // ""' <<<"$info" 2>/dev/null)"; pr_head="$(jq -r '.headRefOid // ""' <<<"$info" 2>/dev/null)"
+    line="--no-merge 로 PR 만 연 티켓(기록 ${rec_id}) — PR #${rec_pr}"
+    case "$pr_state" in
+      OPEN) echo "${line} 열림. 병합하고 이슈가 닫히면 루프의 다음 훑기가 정리한다" ;;
+      CLOSED) echo "${line} 병합 없이 닫힘. 훑기는 이 티켓을 건드리지 않는다" ;;
+      MERGED)
+        if [[ "${issue_line%% |*}" == CLOSED ]]; then echo "${line} 병합됨. 남은 것은 루프의 다음 훑기가 정리한다(시작할 때·티켓 사이·실행 끝)"
+        else echo "${line} 병합됨, 이슈는 아직 열려 있다. 이슈가 닫혀야 훑기가 정리한다"; fi
+        why="$(keep_why "$rec_wt" "$pr_head" "$rec_pr" </dev/null)"
+        [[ -z "$why" ]] || echo "워크트리 ${rec_wt} — 훑기가 지우지 않고 남긴다: ${why}. 워크트리가 PR head 그대로 깨끗해지거나(그 작업을 stash 하거나 다른 브랜치로 올리거나 버린다 — 여기에 커밋만 해 두면 계속 남긴다) 워크트리를 직접 지우면 다음 훑기가 정리한다" ;;
+      *) echo "${line} (상태를 읽지 못함)" ;;
+    esac
+  done <<<"$awaiting"
+fi
 echo "== 원격 브랜치"
 remote="$(git ls-remote --heads origin "refs/heads/${b}" "refs/heads/${b}-*")"
 [[ -z "$remote" ]] || printf '%s\n' "$remote"
@@ -41,10 +88,10 @@ echo "== 워크트리"
 git worktree list | grep -E "/${BRANCH_PREFIX:-issue-}${n}( |-|$)" || echo "(없음)"
 
 # 워커 워크트리의 경로 — 디렉터리가 이미 지워졌어도 워크스페이스·프로세스는 그 경로 문자열로 찾는다. 등록된 워크트리, 루프가 만드는 자리
-# (cmux·tmux의 WORKTREE_DIR), 이 티켓의 멈춤 기록에 적힌 경로를 모은다
+# (cmux·tmux의 WORKTREE_DIR), 이 티켓의 멈춤 기록·병합 대기 기록에 적힌 경로를 모은다
 paths="$({ git worktree list --porcelain | sed -n 's/^worktree //p' | grep -E "/${b}$"
            printf '%s\n' "${WORKTREE_DIR:-$HOME/.cache/ticket-loop/${OWNER_REPO//\//-}/worktrees}/${b}"
-           cat "${MAIN_WT:-$ROOT}"/.ticket-loop/stops/*.json 2>/dev/null | jq -r --arg n "$n" 'select((.issue | tostring) == $n) | .worker_worktree // empty' 2>/dev/null
+           cat "${MAIN_WT:-$ROOT}"/.ticket-loop/stops/*.json "$AWAIT_DIR"/*.json 2>/dev/null | jq -r --arg n "$n" 'select((.issue | tostring) == $n) | .worker_worktree // empty' 2>/dev/null
          } | awk 'NF && !seen[$0]++')"
 # stdin의 "키<TAB>글" 줄에서, 글 안에 그 경로가 온전히 든 것(뒤가 끝·/·공백·따옴표 — issue-15 가 issue-153 에 걸리지 않게)의 키
 under_paths() {
@@ -129,7 +176,7 @@ if [[ -n "$merged" ]] && ! grep -q ' OPEN ' <<<"$prs"; then
   done <<<"$heads"
   if [[ -n "$cmds" ]]; then
     echo "== 정리 — $(awk '{ printf "%s%s", (k++ ? ", " : ""), $1 }' <<<"$merged") 병합됨, 남은 것이 있다"
-    echo "(루프가 병합 뒤에 하는 순서다. 이 티켓의 멈춤 기록이 있으면 다음 루프 실행이 시작할 때 스스로 정리한다)"
+    echo "(루프가 병합 뒤에 하는 순서다. 이 티켓의 멈춤 기록이나 병합 대기 기록이 있으면 루프의 다음 훑기가 스스로 정리한다)"
     printf '%s' "$cmds" | sed 's/^/  /'
   fi
 fi
