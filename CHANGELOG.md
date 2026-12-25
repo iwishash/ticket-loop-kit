@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.9.38 — 2026-12-26
+
+개선 하나(#81)다. `--no-merge`로 돌린 티켓은 CI 통과까지만 하고 병합을 사람에게 남기는데(병합 대기), 사람이 그 PR을 병합한 뒤에도 그 티켓 몫이 그대로 남았다. 멈춤이 아니라 멈춤 기록이 없어 시작할 때의 훑기(#67)가 보지 못했고, 닫힌 이슈는 다음 실행의 대상도 아니다. 실측(소비 저장소, 0.9.37, cmux, 2026-12-25): 번호 아홉 개를 `--no-merge`로 잇달아 돌리며 그 사이에 앞 PR 둘을 병합했는데, 티켓마다 cmux 워크스페이스와 그 안의 워커 `claude`·Playwright MCP 프로세스, 워커 워크트리(2.3GB), 로컬 브랜치 둘이 남았다. 번호 아홉 개면 워크트리만 약 20GB와 워커 세션 아홉 개다. 그 병합들은 병합 뒤 검증 창에도 들지 않았다.
+
+- **병합 대기 기록(#81).**
+  - `--no-merge` 갈래가 CI 통과(또는 CI가 붙지 않는 PR의 통과 처리) 뒤, 다음 티켓으로 넘어가기 전에 기록 하나를 남긴다: `.git/ticket-loop-awaiting-merge/<시각>-<이슈>.json`. 병합 뒤 검증 창의 상태 파일처럼 git 디렉터리 안이라 커밋되지 않고, 설치된 저장소의 `git status`에 뜨지 않는다(`.gitignore`·설치기는 그대로다).
+  - 담는 것: `repo`, `issue`, `pr`, `spec`(없으면 null), `worker_worktree`, `worktree_branch`(워크트리를 만들 때의 브랜치), `backend`, `workspace`(백엔드 워크스페이스 id), `ci_head`(루프가 CI 통과를 확인한 PR head — 병합 경로가 검증 창에 넣는 그 값. CI가 붙지 않은 PR이나 `POST_MERGE_SKIP_SAME_TREE`가 꺼진 실행은 null), `created_at`, 해결 표시 `resolved_at`·`resolution`·`resolved_pr`(멈춤 기록과 같은 이름, 처음에는 null).
+  - 멈춤 기록이 아니다. `.ticket-loop/stops/`에는 아무것도 생기지 않고, `/loop-triage`·알림·`rerun` 명령·`loop-stopped` 라벨과 무관하다. 티켓 기록(`tickets.jsonl`)의 `no-merge` 줄과 스펙 리포트는 그대로다. `LOG_FILE=/dev/null`이어도 쓴다.
+  - 쓰지 못하면 경고 한 줄(`could not write the awaiting-merge record … Clean up by hand then: bash scripts/ticket-state.sh N`)을 남기고 루프는 계속한다.
+  - `--no-merge` 로그 줄에 안내가 붙는다: `… The worktree is kept (…). Once it is merged and the issue is closed, the loop cleans up after it (before the next ticket, at the end of the run, or when the next run starts).`
+- **훑기가 병합 대기 기록도 본다.** 해결 표시가 없는 기록마다 PR을 조회해, 병합됐고 이슈가 닫혔으면 멈춘 티켓(#67)과 같은 일을 한다.
+  - 정리: 백엔드 워크스페이스(그 안의 워커 프로세스 포함) → 워커 워크트리 → 로컬 브랜치(PR의 head 브랜치와 워크트리를 만들 때의 브랜치) → 원격 브랜치. 이미 없는 것은 건너뛴다. 기록의 워크스페이스 id로 먼저 닫고(cmux의 UUID, Orca의 워크트리 id — Orca는 워크트리가 곧 워크스페이스라 워크트리째 지운다), 남은 것은 워크트리 경로로 찾아 닫는다. tmux의 창 id(`@N`)는 서버가 다시 뜨면 다른 창을 가리킬 수 있어 기록의 id로는 닫지 않고 경로로만 찾는다. 다른 백엔드에서 남긴 기록이면 #67처럼 경고만 한다.
+  - 백엔드 앱(cmux·Orca)이 떠 있는데 답하지 않으면 그 티켓을 다음 훑기로 미룬다(`… but the cmux app is not answering — what the ticket left is cleaned up at the next sweep`). git 쪽만 지우고 해결로 표시하면 워크스페이스와 그 안의 워커 프로세스가 영영 남기 때문이다. 앱이 아예 없으면 살아 있는 워크스페이스도 없으니 그대로 정리한다. 멈춤 기록 쪽은 전과 같다(앱이 답하지 않으면 git 쪽만 지운다).
+  - `in-review`·`loop-stopped` 라벨을 떼고, 그 병합이 스펙을 끝냈으면 스펙을 닫는다.
+  - 병합 커밋을 기록의 CI 확인 head와 함께 병합 뒤 검증 창에 넣는다. `POST_MERGE_SKIP_SAME_TREE=1`이면 기본 브랜치 끝의 트리가 그 head의 트리와 같을 때 검증을 건너뛰고, 다르면(앞서 다른 PR이 병합됨) 돈다. 넣지 않는 경우는 #67과 같다(이미 창에 있음, 통과한 검증이 덮은 커밋, CI가 붙지 않는 PR — 스펙을 끝낸 것은 넣는다, 검증 꺼짐).
+  - 한 번의 훑기가 창에 넣는 병합이 여럿이면(멈춤 기록 쪽 포함) 병합된 순서(`mergedAt`)로 넣는다. 창이 비어 있었다면 창의 시작이 가장 이른 병합의 부모가 되어 이분 탐색 범위에 모두 든다.
+  - 기록에 해결을 표시한다(`merged-outside-loop`). 같은 이슈의 미해결 기록이 여럿이면 나중 기록부터 보아 병합된 PR의 기록으로 처리하고 나머지도 함께 표시한다. 로그 한 줄: `#N: PR #M was merged outside the loop after --no-merge — cleaned up …; queued for the post-merge check`.
+  - 기록의 표시(해결, `merge_seen_at`)는 그 병합을 창에 넣어 저장한 뒤에 적는다. 그 사이에 루프가 죽어도(Ctrl-C·kill) 기록이 미해결로 남아 다음 훑기가 그 병합을 다시 창에 넣는다. 멈춤 기록 쪽도 같은 순서다.
+  - 건드리지 않는 것: PR이 열려 있음, 병합 없이 닫힘, 병합됐는데 이슈가 열려 있음. GitHub 조회가 실패하면 경고 한 줄 뒤 그 기록을 건너뛴다(다음 훑기가 다시 본다). 미해결 기록이 없으면 GitHub를 부르지 않는다.
+- **워크트리를 남기는 경우.** 병합 대기 티켓의 워크트리는 사람이 이어 쓰라고 남긴 것이라 지우기 전에 본다(멈춘 티켓의 워크트리는 전처럼 묻지 않고 지운다).
+  - 남기는 조건: 커밋 안 된 변경(추적 파일의 변경과 무시되지 않는 미추적 파일 — 진행 로그와 같은 판정), 또는 워크트리 HEAD에 병합된 PR의 head에 없는 커밋. HEAD가 PR head보다 뒤처졌을 뿐이면(GitHub의 "Update branch") 이유가 아니다. PR head가 로컬에 없으면 받아 와서 보고, 그래도 판정하지 못하면 남긴다. 워크트리 디렉터리가 이미 없으면 판정 없이 나머지를 정리한다.
+  - 남길 때는 그 티켓의 워크스페이스·워크트리·로컬·원격 브랜치를 모두 그대로 두고 경고 한 줄을 남긴다: `… but its worktree <경로> has 2 uncommitted files (a, b) — leaving the workspace, the worktree and the branches as they are (queued for the post-merge check). The next sweep cleans up once the worktree is clean at the PR head (stash that work or push it to another branch, or discard it — a commit left here keeps it) or once you remove the worktree. See: bash scripts/ticket-state.sh N`. 한 실행에 티켓마다, 같은 이유로는 한 번만 찍는다(이유가 커밋 안 된 변경에서 PR head에 없는 커밋으로 바뀌면 한 번 더).
+  - 병합 뒤에 그 워크트리에서 커밋만 해 두면 계속 남긴다. 정리는 그 티켓의 로컬 브랜치와 PR의 원격 브랜치를 지우므로, PR head에 없는 커밋은 올렸더라도 함께 사라진다. 풀리는 길은 워크트리가 PR head 그대로 깨끗해지는 것(그 작업을 stash 하거나 다른 브랜치로 올리거나 버린다)과 사람이 워크트리를 직접 지우는 것이다.
+  - 그때도 라벨 떼기·스펙 닫기·검증 창은 한다. 기록에 `merge_seen_at`을 적어 그 일들을 한 번만 하고(병합을 창에 두 번 넣지 않는다), 기록은 미해결로 둔다. 조건이 풀린 뒤의 훑기가 정리하고 해결을 표시한다.
+- **훑는 때가 셋이 됐다.** 시작할 때(대상 조회 전, 전과 같다), 티켓 하나가 끝나고 다음 티켓을 시작하기 전(번호 지정·자동 선택 모두), 실행 끝(스펙 닫기·끝 검증 전). 멈춤 기록도 같은 때에 함께 훑는다 — 그쪽의 조건·정리 동작·로그 문구는 전과 같다.
+  - 티켓 사이의 훑기는 창에 넣기만 하고 검증을 돌리지 않는다. 검증은 평소 규칙대로 루프의 다음 병합 뒤나 실행 끝에 돈다. `--no-merge` 실행은 루프가 병합하지 않으므로, 도는 동안 사람이 병합한 것들은 실행 끝에 한 번 검증된다.
+  - 마지막 티켓이 도는 동안 병합된 것은 실행 끝의 훑기가 정리하고, 그 병합은 끝 검증에 든다. 대상 없이 끝나는 실행(`No tickets to process.`)은 시작할 때의 훑기로 충분하다. 멈춘 실행은 끝의 훑기를 하지 않는다.
+  - 훑기는 루프를 멈추지 않는다. 조회 실패·백엔드 앱 무응답은 건너뛰고 다음 훑기에 맡기며, 티켓 사이와 실행 끝의 훑기는 그 안의 명령이 실패해도 루프가 이어 간다.
+- **멈춤 기록과 병합 대기 기록이 한 티켓에 함께 있을 때**(멈춘 티켓을 `--no-merge`로 다시 돌림). 병합 대기 쪽이 맡는다: 한 번만 처리하고(`--dry-run`도 한 줄) 두 기록 모두 해결을 표시한다. 병합 대기 쪽이 워크트리를 남기거나, 조회 실패·앱 무응답으로 미루거나, 그 PR이 아직 열려 있으면 멈춤 기록 쪽도 그 티켓을 지우지 않는다(멈춤 기록 쪽은 워크트리를 묻지 않고 지운다). 기록의 PR이 병합 없이 닫힌 낡은 병합 대기 기록은 막지 않는다 — 그 이슈가 다른 PR로 병합됐으면 멈춤 기록 쪽이 정리하고 그 기록도 함께 해결을 표시한다. 루프가 직접 병합한 티켓의 미해결 병합 대기 기록도 해결로 표시한다.
+- **`--dry-run`.** 시작할 때의 훑기가 무엇을 할지만 찍는다: `… a real run cleans up … and queues the merge for the post-merge check`, 남길 워크트리면 `… a real run leaves the worktree <경로> as it is (<이유>) …`. 기록·라벨·창·워크스페이스·워크트리·브랜치를 바꾸지 않는다.
+- **`ticket-state.sh <N>`.** 미해결 병합 대기 기록이 있는 티켓이면 `== 병합 대기` 칸을 찍는다: `--no-merge`로 남긴 티켓이라는 것, 기록의 PR과 그 상태(열림·병합됨·병합 없이 닫힘·병합됐는데 이슈가 열려 있음), 훑기가 남길 워크트리면 그 이유. 워커 워크트리 경로를 모을 때 병합 대기 기록의 경로도 본다. 정리 칸의 안내는 "멈춤 기록이나 병합 대기 기록이 있으면 루프의 다음 훑기가 스스로 정리한다"가 됐다.
+- 스모크: 가짜 `gh`·cmux와 진짜 git 저장소·원격·워크트리로 훑기를 돌린다 — 정리·라벨·검증 창(CI 확인 head)·해결 표시, 건드리지 않는 세 경우, 조회 실패, 기록 둘, 다른 백엔드, 앱 무응답(미룸)과 앱 없음, 기록의 id로 닫기(cmux·Orca)와 tmux의 낡은 창 id, 워크트리를 남기는 조건들(커밋 안 된 변경·무시 파일·올리지 않은 커밋·뒤처진 HEAD·판정 불가·이미 없는 디렉터리)과 한 번만 알림(이유가 바뀌면 한 번 더)·치운 뒤 정리, 병합 순서, 멈춤 기록과의 겹침(`--dry-run`·조회 실패 포함), 창에 넣기 전에 죽었을 때 기록이 미해결로 남는 것, `--dry-run`. `run_ticket`의 `--no-merge` 갈래를 가짜 워커로 돌려 기록의 내용과 자리(`LOG_FILE=/dev/null`, 멈춤 기록·`git status` 흔적 없음), 쓰지 못할 때를 본다. 메인 고리로 훑는 때 셋과 훑기 실패를 본다. 스크립트째 실행(`bash`와 macOS `/bin/bash` 3.2)으로 `--dry-run`·정리·끝 검증(같은 트리면 건너뜀, 다르면 돎)·해결 표시를 본다. `ticket-state.sh`의 병합 대기 칸.
+- 문서: `--help`의 `--no-merge` 설명과 "루프 밖에서 병합했으면" 단락, `docs/stops*.md`의 그 단락(병합 대기 티켓, 훑는 때 셋, 워크트리를 남기는 조건), `docs/loop*.md`·README의 `--no-merge` 한 줄, 가이드 2.2·6장·S3·10.2·10.4·부록 D·개정 이력, PDF, `docs/install*.md`의 버전 고정 예시.
+- 이미 설치된 저장소: 키트를 올리면 바로 적용된다(설정은 없다). **0.9.37까지의 `--no-merge`가 남긴 티켓은 기록이 없어 자동으로 정리되지 않는다** — `bash scripts/ticket-state.sh <N>`이 찍는 명령으로 손 정리한다.
+
 ## 0.9.37 — 2026-12-13
 
 개선 하나(#79)다. 템플릿은 워커가 전체 묶음 `__VERIFY__`를 두 번 돌리게 했다 — 첫 커밋 직전에 한 번, ticket-review 반영 커밋 직전에 한 번. 두 번째는 push 뒤 PR의 CI가 같은 묶음을 곧바로 되풀이한다. 실측(iwishash/pdmate, 2026-12-12): pdmate는 두 번째를 빠른 검사(`pnpm check` — lint·typecheck·format)와 그 커밋이 바꾼 테스트 파일로 줄여 돌렸고, 티켓 12건에서 CI 수리가 0건이었다. pdmate의 `verify`는 한 번에 약 6분이라 템플릿대로면 티켓마다 약 6분이 더 든다.
