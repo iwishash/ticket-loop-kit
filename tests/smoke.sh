@@ -923,17 +923,52 @@ for bad in "--model" "--model --dry-run" "--model ''"; do
   out="$(eval "model claude tmux $bad")" && fail "값 없는 $bad 를 받음: $out"; [[ "$out" == *"--model needs a model name"* ]] || fail "$bad 안내가 다름: $out"
 done
 echo "ok  워커 모델 — --model·AGENT_MODEL, Orca·인자 프리셋 없는 AGENT 거절, 값 없는 --model"
+# 워커 effort(#85): --effort·AGENT_EFFORT 가 모델과 같은 꼴로 기동 명령 뒤에 붙는다. codex 는 인자 꼴을 실측하지 못해 AGENT_EFFORT_FLAG 가 비어 있다
+{ cat "$A/model.sh"; sed -n '/^# ----- 워커 effort -----/,/^# ----- 워커 effort 끝 -----/p' "$KIT/files/scripts/ticket-loop.sh"; } > "$A/effort.sh"
+effort() { local agent="$1" backend="$2"; shift 2
+  AGENT="$agent" BACKEND="$backend" bash -c 'set -euo pipefail; AGENT_MODEL=""; AGENT_EFFORT="${AGENT_EFFORT:-}"; REVIEW_EFFORT="${REVIEW_EFFORT:-}"; TICKETS=(); f="$1"; shift; source "$f"; printf "%s\n" "$AGENT_RESTART_CMD"' _ "$A/effort.sh" "$@" 2>&1; }
+base="claude --dangerously-skip-permissions"
+out="$(effort claude tmux --effort medium)"; [[ "$out" == "$base --effort medium" ]] || fail "#85: --effort 가 기동 명령에 안 붙음: $out"
+out="$(AGENT_EFFORT=low effort claude cmux)"; [[ "$out" == "$base --effort low" ]] || fail "#85: AGENT_EFFORT 가 기동 명령에 안 붙음: $out"
+out="$(AGENT_EFFORT=low effort claude tmux --effort medium)"; [[ "$out" == "$base --effort medium" ]] || fail "#85: --effort 가 AGENT_EFFORT 를 이기지 않음: $out"
+out="$(effort claude tmux --model opus --effort 'odd value')"; [[ "$out" == "$base --model opus --effort odd\\ value" ]] || fail "#85: 모델과 함께 준 effort 를 그대로 넘기지 않음: $out"
+for be in tmux orca; do out="$(effort claude "$be")"; [[ "$out" == "$base" ]] || fail "#85: effort 를 안 줬는데 기동 명령이 바뀜($be): $out"; done
+rc=0; out="$(effort claude orca --effort medium)" || rc=$?; [[ $rc -eq 2 && "$out" == *"not supported on the Orca backend"*"'--effort medium'"* ]] || fail "#85: Orca 의 --effort 거절(rc=$rc): $out"
+rc=0; out="$(effort codex orca --effort medium)" || rc=$?; [[ $rc -eq 2 && "$out" == *"not supported on the Orca backend"* && "$out" != *"'--effort medium'"* ]] || fail "#85: 인자를 모르는 codex 에 Orca 의 --effort 인자를 안내함(rc=$rc): $out"
+rc=0; out="$(effort codex tmux --effort medium)" || rc=$?; [[ $rc -eq 2 && "$out" == *"AGENT=codex has no effort argument preset"*"AGENT_EFFORT_FLAG"* ]] || fail "#85: 인자 프리셋이 없는 codex 의 --effort 거절(rc=$rc): $out"
+out="$(AGENT_EFFORT_FLAG=--think effort codex tmux --effort medium)"; [[ "$out" == "codex --dangerously-bypass-approvals-and-sandbox --think medium" ]] || fail "#85: AGENT_EFFORT_FLAG 가 안 쓰임: $out"
+for bad in "--effort" "--effort --dry-run" "--effort ''"; do
+  rc=0; out="$(eval "effort claude tmux $bad")" || rc=$?; [[ $rc -eq 2 && "$out" == *"--effort needs a level"* ]] || fail "#85: 값 없는 $bad(rc=$rc): $out"
+done
+# 리뷰 effort(#85): Agent 도구의 effort 는 Claude Code 의 것이라 다른 AGENT 면 시작 때 멈춘다. 프롬프트로 전하므로 기동 명령은 그대로고 Orca 에서도 받는다
+for be in tmux cmux orca; do out="$(effort claude "$be" --review-effort high)" || true; [[ "$out" == "$base" ]] || fail "#85: --review-effort 를 받지 않거나 기동 명령을 바꿈($be): $out"; done
+for ag in codex my-agent; do
+  rc=0; out="$(AGENT_RESTART_CMD=x effort "$ag" tmux --review-effort high)" || rc=$?; [[ $rc -eq 2 && "$out" == *"--review-effort / REVIEW_EFFORT needs AGENT=claude"* ]] || fail "#85: AGENT=$ag 의 --review-effort 거절(rc=$rc): $out"
+  rc=0; out="$(AGENT_RESTART_CMD=x REVIEW_EFFORT=high effort "$ag" tmux)" || rc=$?; [[ $rc -eq 2 ]] || fail "#85: AGENT=$ag 의 REVIEW_EFFORT 거절(rc=$rc): $out"
+done
+for bad in "--review-effort" "--review-effort --dry-run" "--review-effort ''"; do
+  rc=0; out="$(eval "effort claude tmux $bad")" || rc=$?; [[ $rc -eq 2 && "$out" == *"--review-effort needs a level"* ]] || fail "#85: 값 없는 $bad(rc=$rc): $out"
+done
+for v in AGENT_EFFORT AGENT_EFFORT_FLAG REVIEW_EFFORT; do
+  grep -q "^#   ${v} " "$KIT/files/scripts/ticket-loop.sh" || fail "루프 스크립트 머리의 환경변수 목록에 ${v} 가 없음"
+  grep -q "<tr><td><code>${v}</code>" <(sed '/<h3>D\./,$d' "$KIT/docs/guide.html") || fail "docs/guide.html 의 변수 표에 ${v} 가 없음"
+  for f in docs/loop.md docs/loop.ko.md; do grep -qw "$v" "$KIT/$f" || fail "$f 에 ${v} 가 없음"; done
+done
+for o in --effort --review-effort; do
+  grep -q "^#   ticket-loop.sh ${o} " "$KIT/files/scripts/ticket-loop.sh" && grep -q "<tr><td><code>${o} " "$KIT/docs/guide.html" || fail "--help 의 사용법이나 가이드의 옵션 표에 ${o} 가 없음"
+done
+echo "ok  워커 effort — --effort·AGENT_EFFORT, Orca·인자 프리셋 없는 AGENT 거절, 값 없는 --effort(#85)"
 # 워커 커넥터(#86): AGENT=claude 면 그 컴퓨터의 claude.ai 커넥터를 끄는 환경변수가 다 정해진 기동 명령(loop.env 로 덮어쓴 것·모델 인자까지) 앞에 붙는다.
 # 셸이 받을 기동 줄을 가짜 에이전트로 실제로 돌려, 에이전트가 받은 환경변수·인자·프롬프트를 본다
-{ cat "$A/model.sh"; sed -n '/^# ----- 워커 커넥터 -----/,/^# ----- 워커 커넥터 끝 -----/p; /^agent_launch_cmd() {/p' "$KIT/files/scripts/ticket-loop.sh"; } > "$A/connectors.sh"
+{ cat "$A/effort.sh"; sed -n '/^# ----- 워커 커넥터 -----/,/^# ----- 워커 커넥터 끝 -----/p; /^agent_launch_cmd() {/p' "$KIT/files/scripts/ticket-loop.sh"; } > "$A/connectors.sh"
 mkdir -p "$A/bin"; printf '%s' '프롬프트 "따옴표" `백틱`' > "$A/prompt.txt"
 for b in claude codex my-agent; do printf '#!/bin/bash\nprintf "%%s|" "$(basename "$0")" "${ENABLE_CLAUDEAI_MCP_SERVERS-unset}" "$@"\n' > "$A/bin/$b"; chmod +x "$A/bin/$b"; done
 launch_line() { local agent="$1" connectors="$2"; shift 2   # $1 AGENT, $2 AGENT_CONNECTORS, 나머지는 루프의 인자 → 워커 터미널의 셸에 들어갈 줄
-  AGENT="$agent" BACKEND="${BE:-tmux}" AGENT_CONNECTORS="$connectors" bash -c 'set -euo pipefail; AGENT_MODEL="${AGENT_MODEL:-}"; TICKETS=(); f="$1" p="$2"; shift 2; source "$f"; agent_launch_cmd "$p"' _ "$A/connectors.sh" "$A/prompt.txt" "$@"; }
+  AGENT="$agent" BACKEND="${BE:-tmux}" AGENT_CONNECTORS="$connectors" bash -c 'set -euo pipefail; AGENT_MODEL="${AGENT_MODEL:-}"; AGENT_EFFORT=""; REVIEW_EFFORT=""; TICKETS=(); f="$1" p="$2"; shift 2; source "$f"; agent_launch_cmd "$p"' _ "$A/connectors.sh" "$A/prompt.txt" "$@"; }
 launched() { env -u ENABLE_CLAUDEAI_MCP_SERVERS PATH="$A/bin:$PATH" sh -c "$(launch_line "$@")" 2>&1; }   # 그 줄로 뜬 에이전트가 받은 것
 P="$(cat "$A/prompt.txt")"
 out="$(launched claude 0)"; [[ "$out" == "claude|false|--dangerously-skip-permissions|$P|" ]] || fail "#86: claude 워커가 커넥터를 끈 채 뜨지 않음: $out"
-out="$(launched claude 0 --model opus)"; [[ "$out" == "claude|false|--dangerously-skip-permissions|--model|opus|$P|" ]] || fail "#86: 모델 인자와 함께 커넥터를 끄지 않음: $out"
+out="$(launched claude 0 --effort medium --model opus)"; [[ "$out" == "claude|false|--dangerously-skip-permissions|--model|opus|--effort|medium|$P|" ]] || fail "#86: 모델·effort 인자와 함께 커넥터를 끄지 않음: $out"
 out="$(AGENT_RESTART_CMD='FOO=1 my-agent --x' launched claude 0)" && [[ "$out" == "my-agent|false|--x|$P|" ]] || fail "#86: 덮어쓴 기동 명령에서 커넥터를 끄지 않음: $out"
 out="$(BE=orca launched claude 0)"; [[ "$out" == "claude|false|"* ]] || fail "#86: Orca 에서 다시 띄우는 명령이 커넥터를 끄지 않음: $out"
 # 기동 줄은 워커 터미널의 셸이 읽는다 — claude 가 alias 뿐인 컴퓨터와, `cd … && claude`·`exec claude`·`VAR=~/… claude` 로 덮어쓴 저장소에서도 끈 채 뜬다.
@@ -965,11 +1000,16 @@ for f in docs/loop.md docs/loop.ko.md; do grep -qF 'AGENT_CONNECTORS="${AGENT_CO
 grep -q '<tr><td><code>AGENT_CONNECTORS</code>' <(sed '/<h3>D\./,$d' "$KIT/docs/guide.html") || fail "docs/guide.html 의 변수 표에 AGENT_CONNECTORS 가 없음"
 echo "ok  워커 커넥터 — 기동 명령(#86)"
 sed -n '/^worker_prompt() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" > "$A/prompt.sh"
-wp() { ROOT="$A" WORKER_RULES_FILE="rules.md" SKILL_PREFIX="$1" bash -c 'set -euo pipefail; source "$0"; worker_prompt 12' "$A/prompt.sh"; }
+wp() { ROOT="$A" WORKER_RULES_FILE="rules.md" SKILL_PREFIX="$1" REVIEW_EFFORT="${2:-}" bash -c 'set -euo pipefail; source "$0"; worker_prompt 12' "$A/prompt.sh"; }
 out="$(wp '$')"; [[ "$out" == '$implement 12 — '* ]] || fail "codex 워커 프롬프트가 \$implement 로 시작하지 않음: $out"
 out="$(wp /)"; [[ "$out" == '/implement 12 — '* ]] || fail "claude 워커 프롬프트가 /implement 로 시작하지 않음: $out"
 grep -q 'rules.md 규칙도 따라라' <<<"$out" && fail "규칙 파일이 없는데 프롬프트에 규칙 문장이 있음"
 : > "$A/rules.md"; out="$(wp /)"; grep -q 'rules.md 규칙도 따라라' <<<"$out" || fail "규칙 파일이 있는데 프롬프트에 규칙 문장이 없음"
+# 리뷰 effort(#85) — 주면 리뷰어 서브에이전트의 effort 를 정하는 문장 하나가 끝에 붙고, 안 주면 프롬프트가 그대로다. 플래그가 REVIEW_EFFORT 를 이긴다
+plain="$(wp /)"; out="$(wp / high)"; [[ "$out" == "$plain"*ticket-review*서브에이전트*"Agent 도구의 effort 인자에 high 값"* && "$out" != *$'\n'* ]] || fail "#85: 리뷰 effort 문장이 워커 프롬프트 끝에 한 줄로 붙지 않음: $out"
+[[ "$plain" != *effort* ]] || fail "#85: 리뷰 effort 를 안 줬는데 프롬프트에 문장이 있음: $plain"
+out="$(AGENT=claude BACKEND=orca REVIEW_EFFORT=low bash -c 'set -euo pipefail; AGENT_MODEL=""; AGENT_EFFORT=""; TICKETS=(); ROOT=/nowhere; WORKER_RULES_FILE=x; f="$1" p="$2"; shift 2; source "$f"; source "$p"; worker_prompt 12' _ "$A/effort.sh" "$A/prompt.sh" --review-effort high)" || true
+[[ "$out" == *"effort 인자에 high 값"* && "$out" != *"effort 인자에 low"* ]] || fail "#85: --review-effort 가 REVIEW_EFFORT 를 이기지 않음: $out"
 grep -qiE 'claude|codex|AskUserQuestion' "$A/prompt.sh" && fail "워커 프롬프트에 특정 에이전트의 이름·도구가 있음"
 grep -E 'repair "\$\{handle\}"' "$KIT/files/scripts/ticket-loop.sh" | grep -qiE 'claude|codex|AskUserQuestion' && fail "수리 프롬프트에 특정 에이전트의 이름·도구가 있음"
 echo "ok  에이전트 프리셋(claude·codex)·중립 프롬프트"
@@ -1826,12 +1866,13 @@ cat > "$DS/bin/orca" <<'ORCA'
 case "$1 $2" in "repo list") echo '{"result":{"repos":[{"id":"r1","gitRemoteIdentity":{"canonicalKey":"github.com/o/r"}}]}}' ;; esac
 ORCA
 cp "$DS/bin/tmux" "$DS/bin/cmux"; chmod +x "$DS/bin/orca"
-connector_line() {  # $1 셸, 나머지는 환경변수 → 시작 줄의 connectors 줄(없으면 빈 값)
-  local shell="$1" rc=0 out; shift
-  out="$(cd "$T" && env -u AGENT_CONNECTORS -u CLAUDE_CONFIG_DIR HOME="$DS/home" PATH="$DS/bin:$PATH" ORCA_CLI=orca CMUX_CLI=cmux "$@" "$shell" scripts/ticket-loop.sh --dry-run 2>&1)" || rc=$?
+start_line() {  # $1 찾을 줄머리(ERE), $2 셸, 나머지는 환경변수 → --dry-run 시작 줄 가운데 그 줄(없으면 빈 값)
+  local re="$1" shell="$2" rc=0 out; shift 2
+  out="$(cd "$T" && env -u AGENT_CONNECTORS -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_EFFORT_LEVEL HOME="$DS/home" PATH="$DS/bin:$PATH" ORCA_CLI=orca CMUX_CLI=cmux "$@" "$shell" scripts/ticket-loop.sh --dry-run 2>&1)" || rc=$?
   [[ $rc -eq 0 ]] && grep -q 'No tickets to process\.' <<<"$out" || { echo "dry-run 실패(rc=$rc): $out"; return 0; }
-  sed 's/^\[[^]]*\] //' <<<"$out" | grep '^connectors:' || true
+  sed 's/^\[[^]]*\] //' <<<"$out" | grep -E "^(${re})" || true
 }
+connector_line() { start_line connectors: "$@"; }
 off='connectors: off (ENABLE_CLAUDEAI_MCP_SERVERS=false on the agent command)'; on='connectors: left on (AGENT_CONNECTORS=1)'
 for shell in "${shells[@]}"; do
   for be in tmux cmux; do
@@ -1849,6 +1890,20 @@ out="$(connector_line bash BACKEND=tmux AGENT=claude)"; [[ "$out" == "$on" ]] ||
 out="$(connector_line bash BACKEND=tmux AGENT=claude AGENT_CONNECTORS=0)"; [[ "$out" == "$off" ]] || fail "#86: 환경변수가 loop.env 의 AGENT_CONNECTORS 를 이기지 않음: $out"
 rm -f "$T/.ticket-loop/loop.env"
 echo "ok  시작 줄의 커넥터 — --dry-run(#86, ${shells[*]})"
+# 시작 줄의 effort(#85) — 준 것만 찍는다. CLAUDE_CODE_EFFORT_LEVEL 은 --effort 와 Agent 도구의 effort 를 모두 이기므로(실측), effort 를 줬는데 그 변수가 있으면 알린다
+we='worker effort: medium (--effort on the agent command)'; re='review effort: high (asked in the worker prompt)'
+for shell in "${shells[@]}"; do
+  eline() { start_line 'worker effort|review effort|note: CLAUDE_CODE' "$shell" "$@"; }
+  out="$(eline BACKEND=tmux AGENT=claude)"; [[ -z "$out" ]] || fail "#85: 주지 않은 effort 의 시작 줄이 있음($shell): $out"
+  out="$(eline BACKEND=tmux AGENT=claude CLAUDE_CODE_EFFORT_LEVEL=low)"; [[ -z "$out" ]] || fail "#85: effort 를 안 줬는데 CLAUDE_CODE_EFFORT_LEVEL 을 알림($shell): $out"
+  out="$(eline BACKEND=cmux AGENT=claude AGENT_EFFORT=medium REVIEW_EFFORT=high)"; [[ "$out" == "$we"$'\n'"$re" ]] || fail "#85: effort 시작 줄($shell): $out"
+  out="$(eline BACKEND=orca AGENT=claude REVIEW_EFFORT=high)"; [[ "$out" == "$re" ]] || fail "#85: Orca 의 리뷰 effort 시작 줄($shell): $out"
+  for v in AGENT_EFFORT=medium REVIEW_EFFORT=high; do
+    out="$(eline BACKEND=tmux AGENT=claude "$v" CLAUDE_CODE_EFFORT_LEVEL=low)"; [[ "$(wc -l <<<"$out")" -eq 2 && "$out" == *"note: CLAUDE_CODE_EFFORT_LEVEL=low is set here"* ]] || fail "#85: $v 와 함께 있는 CLAUDE_CODE_EFFORT_LEVEL 을 알리지 않음($shell): $out"
+  done
+  out="$(eline BACKEND=tmux AGENT=codex AGENT_EFFORT=medium AGENT_EFFORT_FLAG=--think CLAUDE_CODE_EFFORT_LEVEL=low)"; [[ "$out" == 'worker effort: medium (--think on the agent command)' ]] || fail "#85: codex 의 effort 시작 줄($shell): $out"
+done
+echo "ok  시작 줄의 effort — --dry-run(#85, ${shells[*]})"
 # #72: 시작할 때 비어 있어야 하는 포트(LOOP_PORTS, 검증이 켜졌으면 POST_MERGE_PORT)가 차 있으면 첫 워커 전에 종료 코드 2로 거부한다 — 스크립트째로
 # 돌린다(가짜 gh·tmux·lsof·osascript·curl, 진짜 git). 거부는 멈춤 기록·알림·Slack 을 남기지 않고, --dry-run·--allow-port-in-use 는 note 한 줄로 진행한다.
 # 대상이 없으면 거부하지 않는다. LOOP_PORTS 값이 포트가 아니면 시작 전에 거부한다. /bin/bash 가 3.x 면 그 bash 로도 돌린다
@@ -4123,7 +4178,7 @@ echo "ok  PR 생성 시각이 지금보다 늦으면 지금으로 자름(1분 �
 
 # 기록: PR 을 알아채기까지(pr_pickup_sec) — 값이 있을 때만
 sed -n '/^idle_fp_count() /p; /^record_ticket() {/,/^}/p; /^PH_NAME=/p; /^phase() {/,/^}/p; /^limit_wait_sec() /p' "$KIT/files/scripts/ticket-loop.sh" > "$W/rec.sh"
-sed -n '/^claude_project_dir() /p; /^ticket_session_dirs() {/,/^}/p; /^session_tokens() {/,/^}/p; /^report_tokens() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" >> "$W/rec.sh"
+sed -n '/^claude_project_dir() /p; /^ticket_session_dirs() {/,/^}/p; /^session_tokens() {/,/^}/p; /^session_efforts() {/,/^}/p; /^report_tokens() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" >> "$W/rec.sh"
 grep -q '^session_tokens() {' "$W/rec.sh" && grep -q '^report_tokens() {' "$W/rec.sh" || fail "토큰 함수(session_tokens·report_tokens)를 찾지 못함"
 rec_case() {  # $1 CUR_PICKUP_SEC, [$2 source 뒤 덧붙일 설정] → 기록 한 줄
   (cd "$W" && P="$1" EXTRA="${2:-}" bash -c '
@@ -4211,6 +4266,37 @@ grep -qF "map(select(.spec == \$spec))' | report_tokens)\"" "$KIT/files/scripts/
   || fail "리포트가 report_tokens 를 거치지 않거나, 워커·수습 작업 폴더를 CUR_AGENT_PATHS 에 넣지 않음"
 echo "ok  티켓 토큰(세션 기록 합·중복·시간 창·수습 세션·기록·리포트 메우기)"
 
+# effort(#85): 기록에는 루프가 준 값이 아니라 세션 기록의 effort 필드(실제로 돈 값)를 남긴다. 워커는 메인 세션, 리뷰어는 설명에 review·리뷰 와
+# 축 이름(Standards·Spec·표준·스펙)이 함께 든 서브에이전트다(설명은 워커가 지어 쓰는 글 — 아래 표기는 실제 기록에서 온 것). 수습 세션·앞선 시도·다른 티켓은 보지 않는다
+EF="$W/eff"; ED="$EF/projects/$(enc "$WTD/issue-7")"
+e() { printf '{"type":"assistant","timestamp":"%s","effort":"%s","message":{"id":"m","model":"claude-opus-5-6"}}\n' "$1" "$2"; }
+agent_log() { mkdir -p "$ED/s1/subagents"; printf '{"agentType":"general-purpose","description":"%s"}' "$2" > "$ED/s1/subagents/agent-$1.meta.json"; e "2026-12-29T10:2$1:00.000Z" "$3" > "$ED/s1/subagents/agent-$1.jsonl"; }
+main_log() { rm -rf "$EF"; mkdir -p "$ED"; { e 2026-12-29T09:00:00.000Z max; echo 'not json {'; echo '{"type":"user","timestamp":"2026-12-29T10:00:00.500Z","effort":"max","message":{}}'; local v; for v in "$@"; do e 2026-12-29T10:00:01.000Z "$v"; done; } > "$ED/s1.jsonl"; }
+eff_rec() { rec_case "" "CLAUDE_CONFIG_DIR='$EF'; WORKTREE_DIR='$WTD'; BRANCH_PREFIX=issue-; CUR_STARTED_ISO=2026-12-29T09:30:00Z; ${1:-}" | jq -c '[.effort, .review_effort, .subagent_efforts]'; }
+given='AGENT_EFFORT=medium; REVIEW_EFFORT=high'
+# 리뷰 뒤의 화면 재확인도 이름에 review·리뷰 를 달지만 리뷰어가 아니다 — 세면 지시를 지킨 워커가 어긴 것처럼 보인다
+for d in 'Standards review of #7|Spec review of dup:check|Re-check screens after review fixes' 'Standards 축 리뷰|스펙 리뷰 #7|화면 재확인 (#7 리뷰 반영)' '표준 리뷰 #7|Spec 축 리뷰|화면 확인 #7'; do
+  main_log medium medium; IFS='|' read -r d1 d2 d3 <<<"$d"; agent_log 1 "$d1" high; agent_log 2 "$d2" high; agent_log 3 "$d3" medium
+  [[ "$(eff_rec "$given")" == '["medium","high",null]' ]] || fail "#85: 기록의 effort($d): $(eff_rec "$given")"
+done
+mkdir -p "$EF/projects/$(enc "$WTD/loop-triage-7-120000")" "$EF/projects/$(enc "$WTD/issue-70")"
+e 2026-12-29T10:50:00.000Z low | tee "$EF/projects/$(enc "$WTD/loop-triage-7-120000")/t.jsonl" > "$EF/projects/$(enc "$WTD/issue-70")/a.jsonl"
+[[ "$(eff_rec "$given")" == '["medium","high",null]' ]] || fail "#85: 수습 세션이나 다른 티켓의 effort 를 셈: $(eff_rec "$given")"
+# 루프가 준 값과 달라도 실제로 돈 값이다 — 워커가 리뷰 문장을 따르지 않은 것, 세션 도중 바뀐 것(나온 순서), 두 리뷰어가 다른 것
+main_log xhigh; agent_log 1 'Standards review' xhigh; agent_log 2 'Spec review' high
+[[ "$(eff_rec "$given")" == '["xhigh","xhigh, high",null]' ]] || fail "#85: 따르지 않은 effort 가 기록에 드러나지 않음: $(eff_rec "$given")"
+main_log medium high medium; [[ "$(eff_rec)" == '["medium, high",null,null]' ]] || fail "#85: 도중에 바뀐 effort 를 순서대로 적지 않음: $(eff_rec)"
+# 리뷰어로 볼 서브에이전트가 없으면 서브에이전트 전체를 레벨별로 센다
+main_log medium; agent_log 1 'Check standards' high; agent_log 2 'Check spec' high; agent_log 3 '화면 확인 #7' medium
+[[ "$(eff_rec "$given")" == '["medium",null,{"high":2,"medium":1}]' ]] || fail "#85: 리뷰어를 가르지 못한 기록: $(eff_rec "$given")"
+# 워커의 effort 는 읽혔는데 서브에이전트가 없으면 리뷰는 돌지 않은 것이다(리뷰 전에 멈춤 등) — 준 값으로 메우지 않는다
+main_log medium; [[ "$(eff_rec "$given")" == '["medium",null,null]' ]] || fail "#85: 돌지 않은 리뷰의 effort 를 준 값으로 메움: $(eff_rec "$given")"
+# 세션 기록에 effort 가 없으면 루프가 준 값 — 돈 값과 구별되게 (requested)를 붙인다. 준 값도 없으면 칸이 없다. Codex 는 세션 기록을 읽지 않는다
+rm -rf "$EF"; mkdir -p "$ED"; u 2026-12-29T10:00:01.000Z m1 1 1 1 1 > "$ED/s1.jsonl"
+[[ "$(eff_rec "$given")" == '["medium (requested)","high (requested)",null]' && "$(eff_rec)" == '[null,null,null]' ]] || fail "#85: effort 가 없는 세션의 기록: $(eff_rec "$given") $(eff_rec)"
+main_log xhigh; [[ "$(eff_rec 'AGENT=codex; AGENT_EFFORT=medium')" == '["medium (requested)",null,null]' ]] || fail "#85: Codex 기록의 effort: $(eff_rec 'AGENT=codex; AGENT_EFFORT=medium')"
+echo "ok  티켓 기록의 effort — 세션 기록에서 읽은 워커·리뷰어의 값, 없으면 준 값(#85)"
+
 # 템플릿 자리표: 무거운 테스트는 스위트와 파일 하나 실행 명령 두 자리표로, 설정 스킬의 결정 표가 둘 다 묻는다
 for f in .ticket-loop/worker-rules.md .agents/skills/implement/SKILL.md .agents/skills/pr/SKILL.md; do
   grep -q '__HEAVY_TEST_FILE__' "$KIT/templates/$f" || fail "templates/$f 에 __HEAVY_TEST_FILE__ 없음"
@@ -4259,11 +4345,11 @@ jq -rn --arg prefix issue- --arg now "2026-10-12 09:00" --arg heading "사람 �
   --argjson recs '[{"spec":40,"issue":41,"title":"T01: 하나","result":"merged","started":"2026-10-12T00:00:00Z","finished":"2026-10-12T00:31:00Z","wall_sec":1860,"repairs":1,"idle_false_positives":0,"agent":"claude","pr":50,"ci_sec":200,"post_merge":"통과 90초","model":"Opus 5.5"},
                    {"spec":40,"issue":42,"title":"T02: 둘","result":"stopped","reason":"워커가 PR 없이 멈췄습니다","started":"2026-10-12T01:00:00Z","finished":"2026-10-12T01:10:00Z","wall_sec":600,"repairs":0,"idle_false_positives":2,"agent":"claude"},
                    {"spec":40,"issue":43,"title":"T03: 셋","result":"merged","started":"2026-10-11T00:00:00Z","finished":"2026-10-11T01:01:00Z","wall_sec":3660,"repairs":0,"idle_false_positives":0,"agent":"claude","pr":51,"ci_sec":100,"post_merge":"failed in 12s","model":"Opus 5.5"},
-                   {"spec":40,"issue":44,"title":"T04: 넷","result":"merged","started":"2026-10-11T02:00:00Z","finished":"2026-10-11T03:01:00Z","wall_sec":3660,"repairs":0,"idle_false_positives":0,"agent":"claude","pr":52,"ci_sec":100,"post_merge":"passed on retry in 300s (first run failed in 2640s)","model":"Opus 5.5","triage":"resumed (project, fix PR #131 merged): 기대값 <열> 맞춤"},
+                   {"spec":40,"issue":44,"title":"T04: 넷","result":"merged","effort":"xhigh","started":"2026-10-11T02:00:00Z","finished":"2026-10-11T03:01:00Z","wall_sec":3660,"repairs":0,"idle_false_positives":0,"agent":"claude","pr":52,"ci_sec":100,"post_merge":"passed on retry in 300s (first run failed in 2640s)","model":"Opus 5.5","triage":"resumed (project, fix PR #131 merged): 기대값 <열> 맞춤"},
                    {"spec":40,"issue":45,"title":"T06: 여섯","result":"stopped","reason":"수리 뒤 새 커밋 없음","started":"2026-10-12T01:00:00Z","finished":"2026-10-12T02:00:00Z","wall_sec":3600,"repairs":1,"idle_false_positives":0,"agent":"claude","pr":53,"post_merge":"skipped","model":"Opus 5.5"},
                    {"spec":40,"issue":46,"title":"T07: 일곱","result":"stopped","reason":"정리 중 예기치 않은 종료","started":"2026-10-12T03:50:00Z","finished":"2026-10-12T04:20:00Z","wall_sec":1800,"repairs":0,"idle_false_positives":0,"agent":"claude","pr":54,"ci_sec":60,"post_merge":"passed in 30s","model":"Opus 5.5"},
-                   {"spec":40,"issue":47,"title":"T08: 여덟","result":"merged","started":"2026-10-13T00:00:00Z","finished":"2026-10-13T01:30:00Z","wall_sec":5400,"impl_sec":1800,"repair_sec":300,"ci_wait_sec":420,"post_merge_sec":2700,"repairs":1,"idle_false_positives":0,"usage_limit_wait_sec":3600,"agent":"claude","pr":55,"ci_sec":400,"post_merge":"passed in 2700s","model":"Opus 5.5","tokens":{"input":2000,"output":222000,"cache_write":826000,"cache_read":83300000}},
-                   {"spec":40,"issue":48,"title":"T09: 아홉","result":"merged","started":"2026-10-13T02:00:00Z","finished":"2026-10-13T02:11:40Z","wall_sec":700,"impl_sec":600,"repair_sec":0,"ci_wait_sec":0,"post_merge_sec":0,"repairs":0,"idle_false_positives":0,"agent":"claude","pr":56,"ci_sec":-1,"post_merge":"skipped","model":"Opus 5.5","tokens":{"input":500,"output":900,"cache_write":0,"cache_read":0}}]' \
+                   {"spec":40,"issue":47,"title":"T08: 여덟","result":"merged","effort":"medium","review_effort":"high (requested)","started":"2026-10-13T00:00:00Z","finished":"2026-10-13T01:30:00Z","wall_sec":5400,"impl_sec":1800,"repair_sec":300,"ci_wait_sec":420,"post_merge_sec":2700,"repairs":1,"idle_false_positives":0,"usage_limit_wait_sec":3600,"agent":"claude","pr":55,"ci_sec":400,"post_merge":"passed in 2700s","model":"Opus 5.5","tokens":{"input":2000,"output":222000,"cache_write":826000,"cache_read":83300000}},
+                   {"spec":40,"issue":48,"title":"T09: 아홉","result":"merged","effort":"medium, <b>","subagent_efforts":{"high":2,"medium":1},"started":"2026-10-13T02:00:00Z","finished":"2026-10-13T02:11:40Z","wall_sec":700,"impl_sec":600,"repair_sec":0,"ci_wait_sec":0,"post_merge_sec":0,"repairs":0,"idle_false_positives":0,"agent":"claude","pr":56,"ci_sec":-1,"post_merge":"skipped","model":"Opus 5.5","tokens":{"input":500,"output":900,"cache_write":0,"cache_read":0}}]' \
   "$REPORT_JQ" > "$T/report.html" || fail "스펙 리포트 jq 실패"
 for want in '<!doctype html>' '<html lang="en">' 'PR #50' 'Acceptance criteria 1/2' '>Merged<' '>Stopped<' 'Stop reason: 워커가 PR 없이 멈췄습니다' 'Opus 5.5' 'PR created→merged' 'not recorded' '1 repair · post-merge check passed</div>' '0 repairs · post-merge check failed</div>' 'post-merge check passed on retry (first run failed) · triage' 'triage resumed (project, fix PR #131 merged): 기대값 &lt;열&gt; 맞춤' 'T01: 하나' 'waited 1h 0m for the usage limit' 'port waits, usage-limit waits and triage'; do
   grep -qF "$want" "$T/report.html" || fail "스펙 리포트에 '$want' 없음"
@@ -4311,11 +4397,18 @@ done
 grep -qF 'post-merge check skipped' <<<"$(cells 48)" && ! grep -q 'class="bar"' <<<"$(cells 4)" || fail "스펙 리포트: CI 없는 PR 의 검증 건너뜀이 없거나 기록 없는 행에 막대가 있음"
 ! grep -o '<div class="bits">[^<]*</div>' "$T/report.html" | grep -qE ' in [0-9]+s|CI [0-9]' || fail "스펙 리포트: 결과 브리프에 걸린 시간이 남음(열로 옮겼다)"
 # 토큰 열: 합(네 값)과 out·new in(캐시 밖 입력 + 캐시 쓰기)·cached, 정확한 값은 title. 기록에 없으면 —
-grep -qF '<td class="nw"><span title="input 2000 · cache write 826000 · cache read 83300000 · output 222000">84.3M</span><div class="muted small">out 222k<br>new in 828k<br>cached 83.3M</div></td><td class="nw">Opus 5.5</td>' <<<"$(cells 47)" \
+grep -qF '<td class="nw"><span title="input 2000 · cache write 826000 · cache read 83300000 · output 222000">84.3M</span><div class="muted small">out 222k<br>new in 828k<br>cached 83.3M</div></td><td class="nw">Opus 5.5<' <<<"$(cells 47)" \
   && grep -qF '>1k</span><div class="muted small">out 900<br>new in 500<br>cached 0</div>' <<<"$(cells 48)" \
-  && grep -qF '<td class="nw">—</td><td class="nw">Opus 5.5</td>' <<<"$(cells 41)" || fail "스펙 리포트: 토큰 열이 다름: $(cells 47)"
+  && grep -qF '<td class="nw">—</td><td class="nw">Opus 5.5<' <<<"$(cells 41)" || fail "스펙 리포트: 토큰 열이 다름: $(cells 47)"
 for want in '<div class="v">84.3M</div><div class="l">Tokens (output 222k)</div>' '<div class="v">2h 55m</div><div class="l"><span class="dot s-impl"></span>Implementation</div>' '<div class="v">14m</div><div class="l"><span class="dot s-ci"></span>CI</div>' '<div class="v">1h 36m</div><div class="l"><span class="dot s-post"></span>Post-merge check</div>'; do
   grep -qF "$want" "$T/report.html" || fail "스펙 리포트: 단계 합계 KPI '$want' 없음"
+done
+# 모델 옆의 effort(#85): 워커와 리뷰어, 리뷰어를 못 가른 기록은 서브에이전트의 레벨별 개수, 없으면 not recorded. 루프 기록이 없는 행에는 줄이 없다
+for pair in '47|Opus 5.5<div class="muted small">effort medium<br>review high (requested)</div></td>' \
+  '48|Opus 5.5<div class="muted small">effort medium, &lt;b&gt;<br>subagents high ×2, medium ×1</div></td>' \
+  '44|Opus 5.5<div class="muted small">effort xhigh<br>review not recorded</div></td>' \
+  '41|Opus 5.5<div class="muted small">effort not recorded</div></td>' '4|<td class="nw">not recorded</td>'; do
+  grep -qF "${pair#*|}" <<<"$(cells "${pair%%|*}")" || fail "#85: 스펙 리포트 #${pair%%|*} 행의 effort 가 다름: $(cells "${pair%%|*}")"
 done
 echo "ok  스펙 리포트 렌더(head 가 issue-N 그대로인 PR, 멈춘 뒤 병합된 티켓, 구현·CI·병합 뒤 검증 열 포함)"
 
