@@ -75,6 +75,11 @@ set -euo pipefail
 #                       붙인다 — 워커, 다시 띄우기, 무인 수습 세션이 모두 같은 명령을 쓴다. cmux·tmux만 된다: Orca는 에이전트를 직접 띄우고
 #                       인자는 Orca 설정(에이전트 기본 인자)에서만 받으므로 시작 때 멈춘다(이슈 #50)
 #   AGENT_MODEL_FLAG    모델을 고르는 기동 명령 인자 (claude·codex: --model). 다른 AGENT면 직접 적는다 — 비어 있는데 모델을 주면 시작 때 멈춘다
+#   AGENT_CONNECTORS    0이면 claude 워커에서 그 컴퓨터의 claude.ai 커넥터(계정에 연결한 메일·메신저·문서·DB 등의 MCP 서버)를 끈다(기본 0). 다 정해진
+#                       AGENT_RESTART_CMD 앞에 "export ENABLE_CLAUDEAI_MCP_SERVERS=false;"를 붙인다 — 워커, 다시 띄우기, 무인 수습 세션이 모두 같다.
+#                       플러그인·저장소의 .mcp.json·사용자 설정은 그대로다. 커넥터를 쓰는 저장소는 loop.env에 AGENT_CONNECTORS="${AGENT_CONNECTORS:-1}".
+#                       Orca는 첫 기동을 직접 하므로 다시 띄울 때만 꺼진다. AGENT가 claude가 아니면 아무것도 붙이지 않는다. 0·1이 아니면
+#                       시작하지 않는다(종료 코드 2)
 #   AGENT_BANNER_REGEX  에이전트가 떴는지 확인할 화면 문구(ERE) (claude: Claude Code 배너·모델명, codex: "OpenAI Codex"·gpt- 모델명)
 #   SKILL_PREFIX        워커 프롬프트에서 스킬을 부르는 접두사 (claude: / → /implement N, codex: $ → $implement N)
 #   TICKET_TIMEOUT_SEC  티켓 한 건 제한 시간 (기본 14400 = 4시간)
@@ -272,6 +277,7 @@ ORDER_REGEX="${ORDER_REGEX:-^T(?<n>[0-9]+)}"
 WORKER_RULES_FILE="${WORKER_RULES_FILE:-.ticket-loop/worker-rules.md}"
 AGENT="${AGENT:-claude}"
 AGENT_MODEL="${AGENT_MODEL:-}"
+AGENT_CONNECTORS="${AGENT_CONNECTORS:-0}"
 TICKET_TIMEOUT_SEC="${TICKET_TIMEOUT_SEC:-14400}"
 MERGE_METHOD="${MERGE_METHOD:-merge}"
 REPAIR_ROUNDS="${REPAIR_ROUNDS:-1}"
@@ -431,7 +437,19 @@ if [[ -n "$AGENT_MODEL" ]]; then
   AGENT_RESTART_CMD="$AGENT_RESTART_CMD $AGENT_MODEL_FLAG $(printf %q "$AGENT_MODEL")"
 fi
 # ----- 워커 모델 끝 -----
+# ----- 워커 커넥터 -----
+# claude.ai 계정에 연결한 커넥터(메일·메신저·문서·DB 따위)는 그 컴퓨터에서 뜨는 Claude Code마다 실린다. 워커는 쓰지 않는데 요청마다 도구
+# 목록을 싣고, 권한 확인 없이 도는 워커에게 그 도구가 보인다(#86 — 2026-12-29 실측, Claude Code 2.1.358: 커넥터 12개가 요청마다 1.47만 토큰).
+# 프리셋 기본값에 넣지 않고 다 정해진 기동 명령 앞에 붙인다 — loop.env에서 AGENT_RESTART_CMD를 덮어쓴 저장소도 받게. `env VAR=값 명령`이 아니라
+# export인 것은 기동 줄을 워커 터미널의 셸이 읽기 때문이다: env는 claude가 alias·셸 함수뿐이면 부르지 못하고, `cd … && claude`에서는 cd에만 걸리고,
+# `exec claude`는 실패하고, zsh에서 뒤따르는 `VAR=~/…`의 ~를 풀지 않는다(넷 다 실측). 변수는 그 터미널의 셸에 남는다 — 워커 전용 터미널이다.
+# Orca의 첫 기동은 Orca가 직접 하므로 여기에 닿지 않는다(시작 줄이 알린다)
+if [[ "$AGENT" == claude && "$AGENT_CONNECTORS" == 0 ]]; then
+  AGENT_RESTART_CMD="export ENABLE_CLAUDEAI_MCP_SERVERS=false; $AGENT_RESTART_CMD"
+fi
+# ----- 워커 커넥터 끝 -----
 [[ -n "$POST_MERGE_CMD" ]] || POST_MERGE=0
+[[ "$AGENT_CONNECTORS" =~ ^[01]$ ]] || { echo "AGENT_CONNECTORS must be 0 or 1 (got '${AGENT_CONNECTORS}')" >&2; exit 2; }
 [[ "$IDLE_STRIKES" =~ ^[1-9][0-9]*$ ]] || { echo "IDLE_STRIKES must be a positive integer (got '${IDLE_STRIKES}')" >&2; exit 2; }
 [[ "$IDLE_RECHECK_SEC" =~ ^[1-9][0-9]*$ ]] || { echo "IDLE_RECHECK_SEC must be a positive integer (got '${IDLE_RECHECK_SEC}')" >&2; exit 2; }
 [[ "$BACKGROUND_WAIT_SEC" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "BACKGROUND_WAIT_SEC must be 0 or a positive integer (got '${BACKGROUND_WAIT_SEC}')" >&2; exit 2; }
@@ -3918,6 +3936,11 @@ pick_rc=0; targets="$(pick_targets)" || pick_rc=$?
 [[ $pick_rc -ne 1 ]] || die "could not list tickets (GitHub)"
 log "repository ${OWNER_REPO} / backend ${BACKEND_NAME} / base branch ${BASE_BRANCH} / label ${READY_LABEL}${SCOPE_LABEL:+ + ${SCOPE_LABEL}}${PARENT:+ / sub-issues of spec #${PARENT}}"
 [[ -z "$AGENT_MODEL" ]] || log "worker model: ${AGENT_MODEL} (${AGENT_MODEL_FLAG} on the agent command)"
+if [[ "$AGENT" == claude ]]; then   # 워커의 claude.ai 커넥터(#86) — claude가 아니면 붙이는 것이 없어 줄도 없다
+  if [[ "$AGENT_CONNECTORS" == 1 ]]; then log "connectors: left on (AGENT_CONNECTORS=1)"
+  elif [[ "$BACKEND" == orca ]]; then log "connectors: left on at first launch — Orca starts the agent itself"
+  else log "connectors: off (ENABLE_CLAUDEAI_MCP_SERVERS=false on the agent command)"; fi
+fi
 # 주기 문구는 치환 밖에서 만든다 — bash 3.2(macOS 기본)는 $( ) 안 case 의 괄호 없는 패턴 `1)` 를 치환의 끝으로 읽는다(#65)
 case "$POST_MERGE_EVERY" in
   1) pm_every_note="" ;;

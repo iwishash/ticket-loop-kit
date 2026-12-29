@@ -538,7 +538,7 @@ setupAgentStartupPolicy: wait-for-setup</code></pre>
 </div></div>
 
 <div class="step"><div class="n">10</div><div class="b">
-<p><b>Claude Code 무인 권한</b> — 워커가 권한 확인 창에서 멈추면 루프는 "PR 없이 멈춤"으로 판단한다. 실제 운영에서 Orca는 Claude Code 워커를 <code>claude --dangerously-skip-permissions</code>로 띄웠다(Orca 에이전트 설정에서 확인한다). cmux·tmux 백엔드는 처음부터 루프의 <code>AGENT_RESTART_CMD</code>(기본값이 같은 명령)로 띄운다. 이 모드에서는 권한 창이 뜨지 않는 대신 <b><code>deny</code> 목록이 유일한 방어선</b>이다. 저장소의 <code>.claude/settings.json</code> 예시:</p>
+<p><b>Claude Code 무인 권한</b> — 워커가 권한 확인 창에서 멈추면 루프는 "PR 없이 멈춤"으로 판단한다. 실제 운영에서 Orca는 Claude Code 워커를 <code>claude --dangerously-skip-permissions</code>로 띄웠다(Orca 에이전트 설정에서 확인한다). cmux·tmux 백엔드는 처음부터 루프의 <code>AGENT_RESTART_CMD</code>(기본값이 같은 명령)로 띄운다. 이 모드에서는 권한 창이 뜨지 않는 대신 <b><code>deny</code> 목록이 유일한 방어선</b>이다. 그 목록이 막지 않는 claude.ai 커넥터(계정에 연결한 메일·메신저 등)의 도구는 루프가 워커에서 아예 끈다(6장 <code>AGENT_CONNECTORS</code> — Orca의 첫 기동에는 닿지 않는다). 저장소의 <code>.claude/settings.json</code> 예시:</p>
 <pre><code>{
   "permissions": {
     "deny": [
@@ -746,6 +746,7 @@ bash scripts/ticket-loop.sh --parent 40             # 끝난 스펙이면 "No ti
   <tr><td><code>AGENT_RESTART_CMD</code></td><td><code>claude --dangerously-skip-permissions</code> / <code>codex --dangerously-bypass-approvals-and-sandbox</code></td><td>셸에서 에이전트를 띄울 명령. 워커 프롬프트가 인자로 붙는다. Orca는 기동 실패 때만, cmux·tmux는 처음부터 이 명령으로 띄운다(tmux는 뒤에 훅 설정 인자를 붙인다). Orca가 워커를 띄우는 방식과 같게 맞춘다</td></tr>
   <tr><td><code>AGENT_MODEL</code></td><td>(없음)</td><td>워커 모델. 비우면 에이전트의 평소 기본 모델이다. 주면 기동 명령 뒤에 <code>AGENT_MODEL_FLAG &lt;모델&gt;</code>을 붙인다. <code>--model</code>이 이긴다. cmux·tmux만 — Orca는 에이전트를 직접 띄우고 인자를 Orca 설정에서만 받으므로 시작 때 멈춘다</td></tr>
   <tr><td><code>AGENT_MODEL_FLAG</code></td><td><code>--model</code> / <code>--model</code></td><td>모델을 고르는 기동 명령 인자. 다른 <code>AGENT</code>면 직접 적는다(비어 있는데 모델을 주면 시작 때 멈춘다)</td></tr>
+  <tr><td><code>AGENT_CONNECTORS</code></td><td><code>0</code></td><td><code>0</code>이면 claude 워커에서 그 컴퓨터의 claude.ai 커넥터(계정에 연결한 메일·메신저·문서·DB 등의 MCP 서버)를 끈다 — 다 정해진 기동 명령 앞에 <code>export ENABLE_CLAUDEAI_MCP_SERVERS=false;</code>를 붙인다. 워커·다시 띄우기·무인 수습 세션이 모두 같고, 플러그인과 저장소의 <code>.mcp.json</code>은 그대로다. 커넥터를 쓰는 저장소는 <code>1</code>로 둔다. Orca는 첫 기동을 직접 하므로 다시 띄울 때만 꺼진다(시작 줄이 알린다). <code>AGENT</code>가 claude가 아니면 아무것도 붙이지 않는다. <code>0</code>·<code>1</code>이 아니면 시작하지 않는다(종료 코드 2)</td></tr>
   <tr><td><code>AGENT_BANNER_REGEX</code></td><td><code>Claude Code|Opus|Sonnet|Fable|Haiku</code> / <code>OpenAI Codex|gpt-[0-9]</code></td><td>에이전트가 떴는지 확인할 화면 문구(ERE)</td></tr>
   <tr><td><code>SKILL_PREFIX</code></td><td><code>/</code> / <code>$</code></td><td>워커 프롬프트에서 스킬을 부르는 접두사 — <code>/implement N</code>(Claude Code) 또는 <code>$implement N</code>(Codex)</td></tr>
   <tr><td><code>TICKET_TIMEOUT_SEC</code></td><td><code>14400</code> (4시간)</td><td>티켓 한 건 전체 제한 시간. 사용량 한도를 기다린 시간(<code>USAGE_LIMIT_WAIT_SEC</code>)은 세지 않는다 — 그만큼 마감을 민다</td></tr>
@@ -1322,7 +1323,7 @@ CI에서 돌릴 수 있으면 CI에 넣는 편이 가장 낫다. 병합 전에 �
 실측에서 가장 컸던 것은 반복 검증과 큰 화면 캡처였다. ① 검증을 두 층으로 나눠 전체 묶음을 첫 커밋 앞에서 한 번만 돌리고, 리뷰 반영 커밋 앞은 빠른 검사와 바뀐 테스트 파일로 줄인다 — 전체는 PR의 CI가 돈다(4장 11단계). ② 스크린샷은 작게 한 장. ③ <code>CLAUDE.md</code>를 포인터로 줄인다. 워커는 티켓마다 새로 읽는다. ④ "새 API를 추가하면 이 테스트와 이 문서도 바꾼다" 같은 함께 바꿀 목록을 문서로 두고 <code>implement</code>가 먼저 읽게 하면, 실패를 하나씩 겪으며 찾는 왕복이 줄어든다. 스펙 리포트(7장 9단계)의 구현 시간과 토큰 열로 어느 티켓이 오래 걸리고 많이 썼는지 보고 <code>/retro</code>로 원인을 찾는다.</p>
 
 <p><b>Q. 워커 모델이나 Claude Code 옵션을 바꾸려면?</b><br>
-<code>worktree create --agent claude</code>는 Orca에 설정된 실행기를 쓰고, 호출마다 플래그를 넘기지 않는다. 모델·권한 같은 설정은 저장소의 <code>.claude/settings.json</code>이나 Orca의 에이전트 설정(에이전트 기본 인자)에서 바꾼다. 그래서 Orca 백엔드에서 <code>--model</code>·<code>AGENT_MODEL</code>을 주면 루프가 시작하지 않는다 — 루프가 다시 띄운 워커만 모델이 달라지기 때문이다. cmux·tmux 백엔드는 루프의 <code>AGENT_RESTART_CMD</code>로 띄우므로 모델은 <code>--model opus</code>(이번 실행만)나 <code>loop.env</code>의 <code>AGENT_MODEL</code>로 고르고, 다른 플래그는 <code>AGENT_RESTART_CMD</code>에 넣는다. 리포트의 모델 칸은 설정값이 아니라 워커 화면에서 읽은 이름이다.</p>
+<code>worktree create --agent claude</code>는 Orca에 설정된 실행기를 쓰고, 호출마다 플래그를 넘기지 않는다. 모델·권한 같은 설정은 저장소의 <code>.claude/settings.json</code>이나 Orca의 에이전트 설정(에이전트 기본 인자)에서 바꾼다. 그래서 Orca 백엔드에서 <code>--model</code>·<code>AGENT_MODEL</code>을 주면 루프가 시작하지 않는다 — 루프가 다시 띄운 워커만 모델이 달라지기 때문이다. cmux·tmux 백엔드는 루프의 <code>AGENT_RESTART_CMD</code>로 띄우므로 모델은 <code>--model opus</code>(이번 실행만)나 <code>loop.env</code>의 <code>AGENT_MODEL</code>로 고르고, 다른 플래그는 <code>AGENT_RESTART_CMD</code>에 넣는다. cmux·tmux 백엔드의 claude 워커는 claude.ai 커넥터를 끈 채 뜨므로(Orca는 루프가 다시 띄울 때만), 워커가 커넥터를 써야 하면 <code>loop.env</code>에 <code>AGENT_CONNECTORS="${AGENT_CONNECTORS:-1}"</code>을 적는다. 리포트의 모델 칸은 설정값이 아니라 워커 화면에서 읽은 이름이다.</p>
 
 <p><b>Q. GitLab이나 다른 트래커에서도 쓸 수 있나?</b><br>
 스킬은 GitLab·로컬 파일 트래커도 지원한다. 하지만 이 루프 스크립트는 <code>gh</code>와 GitHub의 선행 관계 API를 쓴다. 다른 트래커에서는 대상 선택(<code>candidates</code>, <code>blocked_by</code>), PR 조회, 병합 함수를 그 트래커 CLI로 바꿔야 한다.</p>
@@ -1559,6 +1560,11 @@ set -euo pipefail
 #                       붙인다 — 워커, 다시 띄우기, 무인 수습 세션이 모두 같은 명령을 쓴다. cmux·tmux만 된다: Orca는 에이전트를 직접 띄우고
 #                       인자는 Orca 설정(에이전트 기본 인자)에서만 받으므로 시작 때 멈춘다(이슈 #50)
 #   AGENT_MODEL_FLAG    모델을 고르는 기동 명령 인자 (claude·codex: --model). 다른 AGENT면 직접 적는다 — 비어 있는데 모델을 주면 시작 때 멈춘다
+#   AGENT_CONNECTORS    0이면 claude 워커에서 그 컴퓨터의 claude.ai 커넥터(계정에 연결한 메일·메신저·문서·DB 등의 MCP 서버)를 끈다(기본 0). 다 정해진
+#                       AGENT_RESTART_CMD 앞에 "export ENABLE_CLAUDEAI_MCP_SERVERS=false;"를 붙인다 — 워커, 다시 띄우기, 무인 수습 세션이 모두 같다.
+#                       플러그인·저장소의 .mcp.json·사용자 설정은 그대로다. 커넥터를 쓰는 저장소는 loop.env에 AGENT_CONNECTORS="${AGENT_CONNECTORS:-1}".
+#                       Orca는 첫 기동을 직접 하므로 다시 띄울 때만 꺼진다. AGENT가 claude가 아니면 아무것도 붙이지 않는다. 0·1이 아니면
+#                       시작하지 않는다(종료 코드 2)
 #   AGENT_BANNER_REGEX  에이전트가 떴는지 확인할 화면 문구(ERE) (claude: Claude Code 배너·모델명, codex: "OpenAI Codex"·gpt- 모델명)
 #   SKILL_PREFIX        워커 프롬프트에서 스킬을 부르는 접두사 (claude: / → /implement N, codex: $ → $implement N)
 #   TICKET_TIMEOUT_SEC  티켓 한 건 제한 시간 (기본 14400 = 4시간)
@@ -1756,6 +1762,7 @@ ORDER_REGEX="${ORDER_REGEX:-^T(?&lt;n&gt;[0-9]+)}"
 WORKER_RULES_FILE="${WORKER_RULES_FILE:-.ticket-loop/worker-rules.md}"
 AGENT="${AGENT:-claude}"
 AGENT_MODEL="${AGENT_MODEL:-}"
+AGENT_CONNECTORS="${AGENT_CONNECTORS:-0}"
 TICKET_TIMEOUT_SEC="${TICKET_TIMEOUT_SEC:-14400}"
 MERGE_METHOD="${MERGE_METHOD:-merge}"
 REPAIR_ROUNDS="${REPAIR_ROUNDS:-1}"
@@ -1915,7 +1922,19 @@ if [[ -n "$AGENT_MODEL" ]]; then
   AGENT_RESTART_CMD="$AGENT_RESTART_CMD $AGENT_MODEL_FLAG $(printf %q "$AGENT_MODEL")"
 fi
 # ----- 워커 모델 끝 -----
+# ----- 워커 커넥터 -----
+# claude.ai 계정에 연결한 커넥터(메일·메신저·문서·DB 따위)는 그 컴퓨터에서 뜨는 Claude Code마다 실린다. 워커는 쓰지 않는데 요청마다 도구
+# 목록을 싣고, 권한 확인 없이 도는 워커에게 그 도구가 보인다(#86 — 2026-12-29 실측, Claude Code 2.1.358: 커넥터 12개가 요청마다 1.47만 토큰).
+# 프리셋 기본값에 넣지 않고 다 정해진 기동 명령 앞에 붙인다 — loop.env에서 AGENT_RESTART_CMD를 덮어쓴 저장소도 받게. `env VAR=값 명령`이 아니라
+# export인 것은 기동 줄을 워커 터미널의 셸이 읽기 때문이다: env는 claude가 alias·셸 함수뿐이면 부르지 못하고, `cd … &amp;&amp; claude`에서는 cd에만 걸리고,
+# `exec claude`는 실패하고, zsh에서 뒤따르는 `VAR=~/…`의 ~를 풀지 않는다(넷 다 실측). 변수는 그 터미널의 셸에 남는다 — 워커 전용 터미널이다.
+# Orca의 첫 기동은 Orca가 직접 하므로 여기에 닿지 않는다(시작 줄이 알린다)
+if [[ "$AGENT" == claude &amp;&amp; "$AGENT_CONNECTORS" == 0 ]]; then
+  AGENT_RESTART_CMD="export ENABLE_CLAUDEAI_MCP_SERVERS=false; $AGENT_RESTART_CMD"
+fi
+# ----- 워커 커넥터 끝 -----
 [[ -n "$POST_MERGE_CMD" ]] || POST_MERGE=0
+[[ "$AGENT_CONNECTORS" =~ ^[01]$ ]] || { echo "AGENT_CONNECTORS must be 0 or 1 (got '${AGENT_CONNECTORS}')" &gt;&amp;2; exit 2; }
 [[ "$IDLE_STRIKES" =~ ^[1-9][0-9]*$ ]] || { echo "IDLE_STRIKES must be a positive integer (got '${IDLE_STRIKES}')" &gt;&amp;2; exit 2; }
 [[ "$IDLE_RECHECK_SEC" =~ ^[1-9][0-9]*$ ]] || { echo "IDLE_RECHECK_SEC must be a positive integer (got '${IDLE_RECHECK_SEC}')" &gt;&amp;2; exit 2; }
 [[ "$BACKGROUND_WAIT_SEC" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "BACKGROUND_WAIT_SEC must be 0 or a positive integer (got '${BACKGROUND_WAIT_SEC}')" &gt;&amp;2; exit 2; }
@@ -5402,6 +5421,11 @@ pick_rc=0; targets="$(pick_targets)" || pick_rc=$?
 [[ $pick_rc -ne 1 ]] || die "could not list tickets (GitHub)"
 log "repository ${OWNER_REPO} / backend ${BACKEND_NAME} / base branch ${BASE_BRANCH} / label ${READY_LABEL}${SCOPE_LABEL:+ + ${SCOPE_LABEL}}${PARENT:+ / sub-issues of spec #${PARENT}}"
 [[ -z "$AGENT_MODEL" ]] || log "worker model: ${AGENT_MODEL} (${AGENT_MODEL_FLAG} on the agent command)"
+if [[ "$AGENT" == claude ]]; then   # 워커의 claude.ai 커넥터(#86) — claude가 아니면 붙이는 것이 없어 줄도 없다
+  if [[ "$AGENT_CONNECTORS" == 1 ]]; then log "connectors: left on (AGENT_CONNECTORS=1)"
+  elif [[ "$BACKEND" == orca ]]; then log "connectors: left on at first launch — Orca starts the agent itself"
+  else log "connectors: off (ENABLE_CLAUDEAI_MCP_SERVERS=false on the agent command)"; fi
+fi
 # 주기 문구는 치환 밖에서 만든다 — bash 3.2(macOS 기본)는 $( ) 안 case 의 괄호 없는 패턴 `1)` 를 치환의 끝으로 읽는다(#65)
 case "$POST_MERGE_EVERY" in
   1) pm_every_note="" ;;
@@ -5528,6 +5552,7 @@ notify "Ticket loop finished" "${done_count} done$([[ $TRIAGE_USED -eq 0 ]] || e
 <table class="dense">
   <tr><th style="width:22%">바뀐 곳</th><th>내용</th><th style="width:20%">계기</th></tr>
   <tr><th style="width:22%">바뀐 곳</th><th>내용</th><th style="width:20%">계기</th></tr>
+  <tr><td>워커의 claude.ai 커넥터 끄기 (4장 무인 권한, 6장 변수 표, 12장 FAQ, 부록 D)</td><td>claude 워커의 기동 명령 앞에 <code>export ENABLE_CLAUDEAI_MCP_SERVERS=false;</code>를 붙여 그 컴퓨터의 claude.ai 커넥터를 끈다. 새 설정 <code>AGENT_CONNECTORS</code>(기본 <code>0</code>)를 <code>1</code>로 두면 전처럼 싣는다. 시작 줄에 <code>connectors: …</code> 한 줄이 생겼다. Orca의 첫 기동에는 닿지 않는다.</td><td>키트 0.9.39 — 2026-12-29 실측: 커넥터 12개가 요청마다 1.47만 토큰이었고, 권한 확인 없이 도는 워커에게 그 도구가 보였다</td></tr>
   <tr><td><code>--no-merge</code>로 남긴 티켓의 정리 (2.2 비용, 6장 실행 예, S3, 10.2·10.4, 부록 D)</td><td><code>--no-merge</code> 실행이 티켓마다 병합 대기 기록(<code>.git/ticket-loop-awaiting-merge/</code>)을 남기고, 루프가 멈춤 기록과 함께 훑는다 — 그 PR이 루프 밖에서 병합되고 이슈가 닫혔으면 워크스페이스·워크트리·브랜치·라벨을 정리하고 그 병합을 CI 확인 head와 함께 병합 뒤 검증 창에 넣는다. 훑는 때가 시작할 때 하나에서 셋(시작할 때·티켓 사이·실행 끝)이 됐다. 병합 대기 티켓의 워크트리에 커밋 안 된 변경이나 올리지 않은 커밋이 있으면 지우지 않고 알린다. <code>ticket-state.sh</code>에 병합 대기 칸이 생겼다.</td><td>키트 0.9.38 — 소비 저장소(2026-12-25, cmux): 번호 아홉 개를 <code>--no-merge</code>로 돌리면 사람이 병합한 뒤에도 워크트리 약 20GB와 워커 세션 아홉 개가 남았고, 그 병합들은 병합 뒤 검증을 거치지 않았다</td></tr>
   <tr><td>리뷰 반영 커밋 앞의 검증 (4장 11단계, FAQ, 부록 B)</td><td>워커는 전체 묶음(<code>verify</code>)을 첫 커밋 앞에서 한 번만 돌린다. 리뷰 반영 커밋 앞에서는 빠른 검사(새 자리 표시자 <code>__CHECK__</code> — lint·typecheck·format, 없으면 타입 검사와 같은 명령)와 그 커밋이 바꾼 테스트 파일만 돌리고 전체는 PR의 CI에 맡긴다. 반영이 크면(공유 코드, 동작이 늘어나는 Spec 지적) 그 앞에서도 전체를 돌린다. CI가 묶음을 다 돌지 않는 저장소는 <code>/setup-ticket-loop</code>가 전처럼 두 번 돌리는 문장으로 채운다. PR 본문 "검증"은 전체 묶음의 결과가 리뷰 반영 전 커밋의 것임과 리뷰 반영 앞 검사의 결과를 따로 적는다.</td><td>키트 0.9.37 — pdmate(2026-12-12): 두 번째 전체 묶음은 PR CI가 곧바로 되풀이했다. 빠른 검사로 바꾼 루프의 티켓 12건은 CI 수리 0건, 묶음 한 번 약 6분</td></tr>
   <tr><td>정체한 워커에게 알리고 멈추기 (6장 변수 표, 7장 2단계, R2, 부록 D)</td><td>idle 신호 없이 PR·수리를 기다리는 동안 세션 기록·워크트리(변경 내용)·화면이 새 설정 <code>STALL_SEC</code>(기본 1800초) 동안 그대로면 워커에게 한 번 알리고, 그 뒤에도 그대로면 티켓 제한 시간을 기다리지 않고 "PR 없이 멈춤"으로 멈춘다. 알림이 만든 화면·세션 기록 변화는 진행으로 세지 않고, 워커가 반응하면 처음부터 잰다. 사용량 한도·확인 창 화면과 수습 세션 대기는 보지 않는다. <code>0</code>이면 끈다.</td><td>키트 0.9.36 — rental-portal #976: 끝나지 않는 headless Chrome 스크립트를 백그라운드로 띄운 워커가 cmux lifecycle 빈 값 속에 3시간 31분 그대로였고, 루프는 4시간 타임아웃으로 멈췄다</td></tr>

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.39 — 2026-12-29
+
+개선 하나(#86)다. claude 워커는 루프를 돌리는 컴퓨터의 claude.ai 커넥터(계정에 연결한 메일·메신저·문서·DB 등의 MCP 서버)를 그대로 싣고 떴다. 워커가 쓰지 않는 도구 목록이 요청마다 실렸고, 권한 확인 없이 도는 워커에게 그 도구가 보였다. 설치기가 넣는 `deny` 규칙은 `gh pr merge`와 push만 막는다. 실측(Claude Code 2.1.358, 컴퓨터 한 대, 2026-12-29): 커넥터 12개가 요청마다 1.47만 토큰, 워커 메인 세션의 요청은 티켓당 43회(중앙값).
+
+- **claude.ai 커넥터를 워커에서 끈다 — 새 설정 `AGENT_CONNECTORS`(기본 `0`, #86).**
+  - `AGENT=claude`이고 `0`이면 기동 명령 앞에 `export ENABLE_CLAUDEAI_MCP_SERVERS=false;`를 붙인다. 프리셋 기본값이 아니라 다 정해진 `AGENT_RESTART_CMD`에 붙이므로 `loop.env`에서 기동 명령을 덮어쓴 저장소도 받고, `--model`과 함께 쓴다. 워커, 다시 띄우기, 무인 수습 세션이 모두 같다.
+  - `1`이면 그 컴퓨터의 커넥터를 그대로 둔다. `0`·`1`이 아니면 시작하지 않는다(종료 코드 2). `AGENT`가 claude가 아니면 아무것도 붙이지 않는다.
+  - 빠지는 것은 claude.ai 커넥터뿐이다. 플러그인과 저장소의 `.mcp.json`에 있는 MCP 서버, 사용자 설정·`CLAUDE.md`·플러그인은 그대로다.
+  - 이슈의 수정안은 `env …`였는데 `export …;`로 했다. 기동 줄은 워커 터미널의 셸이 읽는다. `env`는 `claude`가 alias·셸 함수로만 잡히는 컴퓨터에서 워커를 띄우지 못하고, `cd … && claude`로 덮어쓴 명령에서는 `cd`에만 걸리고, `exec claude`는 실패하고, zsh에서 뒤따르는 `VAR=~/…`의 `~`를 풀지 않는다(넷 다 실측). `export`는 넷 다 맞다.
+- **시작 줄 하나(`--dry-run` 포함).** `connectors: off (ENABLE_CLAUDEAI_MCP_SERVERS=false on the agent command)` 또는 `connectors: left on (AGENT_CONNECTORS=1)`. claude가 아닌 `AGENT`면 찍지 않는다.
+- **Orca는 첫 기동에 닿지 않는다.** Orca가 에이전트를 직접 띄우기 때문이다(#50과 같은 제약). 시작 줄이 `connectors: left on at first launch — Orca starts the agent itself`로 알리고, 루프가 다시 띄울 때만 꺼진다.
+- 스모크: 기동 줄을 가짜 에이전트로 실제로 돌려 받은 환경변수·인자·프롬프트를 본다(기본, 모델 인자, 덮어쓴 명령, Orca의 다시 띄우기, `AGENT_CONNECTORS=1`, codex, 그 외 `AGENT`). alias뿐인 claude, `cd … && claude`, `exec claude`, `VAR=~/… claude`는 bash와 zsh로 본다. `--dry-run`의 시작 줄(백엔드 셋, 켬, codex, `loop.env`와 환경변수의 우선순위, `bash`와 macOS `/bin/bash` 3.2), 잘못된 값의 종료 코드 2.
+- 문서: `--help`의 환경변수 목록, `docs/loop*.md`, 가이드 4장·6장 변수 표·12장 FAQ·부록 D·개정 이력, PDF, `docs/install*.md`의 버전 고정 예시.
+- 이미 설치된 저장소: 키트를 올리면 바로 적용된다. **워커가 커넥터를 쓰는 저장소는 올릴 때 `loop.env`에 `AGENT_CONNECTORS="${AGENT_CONNECTORS:-1}"`을 함께 넣는다.** 넣지 않으면 그 도구가 워커에서 사라진다.
+
 ## 0.9.38 — 2026-12-26
 
 개선 하나(#81)다. `--no-merge`로 돌린 티켓은 CI 통과까지만 하고 병합을 사람에게 남기는데(병합 대기), 사람이 그 PR을 병합한 뒤에도 그 티켓 몫이 그대로 남았다. 멈춤이 아니라 멈춤 기록이 없어 시작할 때의 훑기(#67)가 보지 못했고, 닫힌 이슈는 다음 실행의 대상도 아니다. 실측(소비 저장소, 0.9.37, cmux, 2026-12-25): 번호 아홉 개를 `--no-merge`로 잇달아 돌리며 그 사이에 앞 PR 둘을 병합했는데, 티켓마다 cmux 워크스페이스와 그 안의 워커 `claude`·Playwright MCP 프로세스, 워커 워크트리(2.3GB), 로컬 브랜치 둘이 남았다. 번호 아홉 개면 워크트리만 약 20GB와 워커 세션 아홉 개다. 그 병합들은 병합 뒤 검증 창에도 들지 않았다.
