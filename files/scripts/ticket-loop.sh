@@ -34,6 +34,8 @@ set -euo pipefail
 #   ticket-loop.sh --skip-post-merge   # POST_MERGE_CMD를 이번 실행에서 끈다
 #   ticket-loop.sh --allow-port-in-use # 시작할 때 LOOP_PORTS·POST_MERGE_PORT가 차 있어도 이번 실행만 거부하지 않고 진행한다
 #   ticket-loop.sh --model opus        # 워커 모델을 이번 실행에만 정한다(AGENT_MODEL과 같다, cmux·tmux만)
+#   ticket-loop.sh --effort medium     # 워커 effort를 이번 실행에만 정한다(AGENT_EFFORT와 같다, cmux·tmux만)
+#   ticket-loop.sh --review-effort high # 워커가 띄우는 리뷰어 서브에이전트의 effort를 이번 실행에만 정한다(REVIEW_EFFORT와 같다, claude만)
 #
 # 전제: 백엔드 준비(Orca: 앱 실행·CLI 등록 / cmux: cmux 터미널 안에서 실행하거나 소켓 모드를 열어 둠 / tmux: tmux 설치), `gh auth status` 로그인,
 # 저장소 안에서 실행.
@@ -44,7 +46,7 @@ set -euo pipefail
 # 터미널에는 단계별로 색을 입힌다(티켓 제목·단계·성공·주의·오류). stderr가 터미널이 아니거나 NO_COLOR가 있으면 맨글자고,
 # 로그 파일에는 언제나 색 코드 없이 쓴다. 실행 맨 앞에는 키트 이름·버전 머리줄을 한 줄 찍는다(.ticket-loop/kit.json — 설치기가 쓴다).
 # 티켓마다 "#N summary: …" 한 줄(벽시계·PR과 그 PR을 알아채기까지·CI 소요·수리·idle 오판·병합 뒤 검증)을 남겨 /retro가 읽는다.
-# 같은 내용 + 모델을 RECORDS_FILE(JSONL)에도 남기고, 스펙 리포트가 GitHub의 PR과 합쳐 표로 만든다.
+# 같은 내용 + 모델·effort를 RECORDS_FILE(JSONL)에도 남기고, 스펙 리포트가 GitHub의 PR과 합쳐 표로 만든다.
 # 저장소별 설정은 .ticket-loop/loop.env에 둔다(있으면 읽는다). 그 파일은 `VAR="${VAR:-값}"` 꼴로 써서
 # 실행할 때 준 환경변수가 이기게 한다. 예: CI_SKIP_REGEX="${CI_SKIP_REGEX:-^docs/}" POST_MERGE_PORT="${POST_MERGE_PORT:-3000}"
 # 기계별 설정과 비밀 값(SLACK_WEBHOOK_URL)은 커밋하지 않는 ~/.config/ticket-loop/loop.env(XDG_CONFIG_HOME을 따른다)에 같은 꼴로 둔다.
@@ -75,6 +77,13 @@ set -euo pipefail
 #                       붙인다 — 워커, 다시 띄우기, 무인 수습 세션이 모두 같은 명령을 쓴다. cmux·tmux만 된다: Orca는 에이전트를 직접 띄우고
 #                       인자는 Orca 설정(에이전트 기본 인자)에서만 받으므로 시작 때 멈춘다(이슈 #50)
 #   AGENT_MODEL_FLAG    모델을 고르는 기동 명령 인자 (claude·codex: --model). 다른 AGENT면 직접 적는다 — 비어 있는데 모델을 주면 시작 때 멈춘다
+#   AGENT_EFFORT        워커 effort (기본 비움 = 그 컴퓨터의 사용자 설정이나 모델 기본값). --effort가 이긴다. AGENT_MODEL과 같은 꼴이다 — 주면 기동 명령
+#                       뒤에 "AGENT_EFFORT_FLAG <레벨>"을 붙이고, 워커·다시 띄우기·무인 수습 세션이 모두 같으며, Orca면 시작 때 멈춘다. 값은 검사하지
+#                       않는다(claude: low·medium·high·xhigh·max). 워커의 셸에 CLAUDE_CODE_EFFORT_LEVEL이 있으면 그 값이 이긴다(시작할 때 note)
+#   AGENT_EFFORT_FLAG   effort를 고르는 기동 명령 인자 (claude: --effort, codex: 실측 전이라 비움). 비어 있는데 effort를 주면 시작 때 멈춘다
+#   REVIEW_EFFORT       ticket-review의 리뷰어 서브에이전트 effort (기본 비움 = 워커와 같다). --review-effort가 이긴다. 워커 프롬프트에 "Agent 도구의
+#                       effort 인자에 <레벨> 값을 줘라"를 덧붙인다 — 부탁이라 실제로 돈 값은 티켓 기록에서 본다. Orca에서도 되고, AGENT가 claude가
+#                       아니면 시작 때 멈춘다. 리뷰 지적을 고치는 일은 워커 effort로 돈다. 수리 프롬프트와 수습 세션에는 붙이지 않는다
 #   AGENT_CONNECTORS    0이면 claude 워커에서 그 컴퓨터의 claude.ai 커넥터(계정에 연결한 메일·메신저·문서·DB 등의 MCP 서버)를 끈다(기본 0). 다 정해진
 #                       AGENT_RESTART_CMD 앞에 "export ENABLE_CLAUDEAI_MCP_SERVERS=false;"를 붙인다 — 워커, 다시 띄우기, 무인 수습 세션이 모두 같다.
 #                       플러그인·저장소의 .mcp.json·사용자 설정은 그대로다. 커넥터를 쓰는 저장소는 loop.env에 AGENT_CONNECTORS="${AGENT_CONNECTORS:-1}".
@@ -277,6 +286,8 @@ ORDER_REGEX="${ORDER_REGEX:-^T(?<n>[0-9]+)}"
 WORKER_RULES_FILE="${WORKER_RULES_FILE:-.ticket-loop/worker-rules.md}"
 AGENT="${AGENT:-claude}"
 AGENT_MODEL="${AGENT_MODEL:-}"
+AGENT_EFFORT="${AGENT_EFFORT:-}"
+REVIEW_EFFORT="${REVIEW_EFFORT:-}"
 AGENT_CONNECTORS="${AGENT_CONNECTORS:-0}"
 TICKET_TIMEOUT_SEC="${TICKET_TIMEOUT_SEC:-14400}"
 MERGE_METHOD="${MERGE_METHOD:-merge}"
@@ -330,7 +341,7 @@ REPORT_DIR="$(abs_path "$REPORT_DIR")"
 #           .claude/settings.json의 deny(gh pr merge)는 Codex에 안 걸린다 — 병합 금지는 프롬프트와 GitHub 브랜치 보호에 기댄다
 #           사용량 한도·확인 창·백그라운드 대기 문구는 실측 전이라 비워 둔다(감지하지 않음) — 실측 뒤 loop.env의 USAGE_LIMIT_REGEX·
 #           PERMISSION_PROMPT_REGEX·BACKGROUND_WAIT_REGEX로 켠다
-#   그 외   프리셋 없음. AGENT_RESTART_CMD·AGENT_BANNER_REGEX(·AGENT_MODEL_FLAG·MODEL_REGEX·SKILL_PREFIX·USAGE_LIMIT_REGEX·PERMISSION_PROMPT_REGEX·BACKGROUND_WAIT_REGEX)를
+#   그 외   프리셋 없음. AGENT_RESTART_CMD·AGENT_BANNER_REGEX(·AGENT_MODEL_FLAG·AGENT_EFFORT_FLAG·MODEL_REGEX·SKILL_PREFIX·USAGE_LIMIT_REGEX·PERMISSION_PROMPT_REGEX·BACKGROUND_WAIT_REGEX)를
 #           loop.env에 적는다. 기동 명령·배너가 비어 있으면 시작 때 멈춘다
 # 기본값("${VAR:-…}")에는 }를 쓰지 않는다 — bash는 기본값을 처음 나오는 }에서 끊고 나머지를 글자 그대로 뒤에 붙인다. 0.9.25의 한도 정규식
 # "( [a-z0-9-]+){0,2} limit"이 "{0,2 limit}"으로 깨져 grep이 매번 rc=2(invalid repetition count)를 냈고 한도 감지가 꺼졌다(#57). 횟수 반복은
@@ -339,6 +350,7 @@ case "$AGENT" in
   claude)
     AGENT_RESTART_CMD="${AGENT_RESTART_CMD:-claude --dangerously-skip-permissions}"
     AGENT_MODEL_FLAG="${AGENT_MODEL_FLAG:---model}"
+    AGENT_EFFORT_FLAG="${AGENT_EFFORT_FLAG:---effort}"
     AGENT_BANNER_REGEX="${AGENT_BANNER_REGEX:-Claude Code|Opus|Sonnet|Fable|Haiku}"
     MODEL_REGEX="${MODEL_REGEX:-(Opus|Sonnet|Haiku|Fable|Mythos)[[:space:]]+[0-9]+(\.[0-9]+)?}"
     SKILL_PREFIX="${SKILL_PREFIX:-/}"
@@ -348,6 +360,7 @@ case "$AGENT" in
   codex)
     AGENT_RESTART_CMD="${AGENT_RESTART_CMD:-codex --dangerously-bypass-approvals-and-sandbox}"
     AGENT_MODEL_FLAG="${AGENT_MODEL_FLAG:---model}"
+    AGENT_EFFORT_FLAG="${AGENT_EFFORT_FLAG:-}"
     AGENT_BANNER_REGEX="${AGENT_BANNER_REGEX:-OpenAI Codex|gpt-[0-9]}"
     MODEL_REGEX="${MODEL_REGEX:-gpt-[0-9]+(\.[0-9]+)?(-[[:alnum:]]+)*}"
     SKILL_PREFIX="${SKILL_PREFIX:-\$}"
@@ -357,6 +370,7 @@ case "$AGENT" in
   *)
     AGENT_RESTART_CMD="${AGENT_RESTART_CMD:-}"
     AGENT_MODEL_FLAG="${AGENT_MODEL_FLAG:-}"
+    AGENT_EFFORT_FLAG="${AGENT_EFFORT_FLAG:-}"
     AGENT_BANNER_REGEX="${AGENT_BANNER_REGEX:-}"
     MODEL_REGEX="${MODEL_REGEX:-}"
     SKILL_PREFIX="${SKILL_PREFIX:-/}"
@@ -420,6 +434,10 @@ while [[ $# -gt 0 ]]; do
     --label) SCOPE_LABEL="$2"; shift ;;
     --model) [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { echo "--model needs a model name (e.g. --model opus)" >&2; exit 2; }
              AGENT_MODEL="$2"; shift ;;
+    --effort) [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { echo "--effort needs a level (e.g. --effort medium)" >&2; exit 2; }
+              AGENT_EFFORT="$2"; shift ;;
+    --review-effort) [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { echo "--review-effort needs a level (e.g. --review-effort high)" >&2; exit 2; }
+                     REVIEW_EFFORT="$2"; shift ;;
     --help|-h) awk 'NR > 2 && /^#/ { on = 1; sub(/^# ?/, ""); print; next } on { exit }' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) TICKETS+=("${1#\#}"); TICKET_ARGS+=($(( ${#ORIG_ARGS[@]} - $# ))) ;;
@@ -437,6 +455,18 @@ if [[ -n "$AGENT_MODEL" ]]; then
   AGENT_RESTART_CMD="$AGENT_RESTART_CMD $AGENT_MODEL_FLAG $(printf %q "$AGENT_MODEL")"
 fi
 # ----- 워커 모델 끝 -----
+# ----- 워커 effort -----
+# 모델과 같은 길이다 — 기동 명령의 인자로 붙이고, Orca에서는 받지 않는다. 주지 않으면 그 컴퓨터의 사용자 설정(modelSettings)이나 모델 기본값으로
+# 돌아 컴퓨터마다 다르다(#85). 값은 검사하지 않고 그대로 넘긴다
+if [[ -n "$AGENT_EFFORT" ]]; then
+  [[ "$BACKEND" != orca ]] || { echo "--effort / AGENT_EFFORT is not supported on the Orca backend: Orca launches the agent itself and takes its arguments only from Orca settings (agent default args). Add '${AGENT_EFFORT_FLAG:---effort} ${AGENT_EFFORT}' there, or use BACKEND=cmux|tmux." >&2; exit 2; }
+  [[ -n "$AGENT_EFFORT_FLAG" ]] || { echo "AGENT=${AGENT} has no effort argument preset. Set AGENT_EFFORT_FLAG in .ticket-loop/loop.env (e.g. --effort)." >&2; exit 2; }
+  AGENT_RESTART_CMD="$AGENT_RESTART_CMD $AGENT_EFFORT_FLAG $(printf %q "$AGENT_EFFORT")"
+fi
+# 리뷰는 워커 세션 안의 서브에이전트가 하므로 인자로는 따로 정할 수 없다 — 워커 프롬프트로 부탁한다(worker_prompt). 그래서 Orca에서도 되고,
+# 그 말을 알아듣는 Claude Code만 받는다
+[[ -z "$REVIEW_EFFORT" || "$AGENT" == claude ]] || { echo "--review-effort / REVIEW_EFFORT needs AGENT=claude (got '${AGENT}'): it asks the worker to set the Agent tool's effort for its review subagents, which only Claude Code has." >&2; exit 2; }
+# ----- 워커 effort 끝 -----
 # ----- 워커 커넥터 -----
 # claude.ai 계정에 연결한 커넥터(메일·메신저·문서·DB 따위)는 그 컴퓨터에서 뜨는 Claude Code마다 실린다. 워커는 쓰지 않는데 요청마다 도구
 # 목록을 싣고, 권한 확인 없이 도는 워커에게 그 도구가 보인다(#86 — 2026-12-29 실측, Claude Code 2.1.358: 커넥터 12개가 요청마다 1.47만 토큰).
@@ -1666,9 +1696,11 @@ worker_prompt() {
   # 한 줄로 보낸다 — TUI에서는 줄바꿈이 곧 제출이다.
   # 절차(선행 확인·브랜치·seam·리뷰·PR 본문·라벨·병합 금지)는 저장소의 implement 스킬이 단일 진실이다.
   # 여기에는 무인 실행에서만 참인 것만 둔다 — 질문 금지, 막히면 코멘트 후 멈춤, 규칙 파일. 특정 에이전트의 도구·명령 이름은 쓰지 않는다(SKILL_PREFIX만 다르다).
-  local n="$1" rules=""
+  # 하나만 예외다: 리뷰 effort(REVIEW_EFFORT, #85)는 Agent 도구를 짚는다 — 그 도구가 있는 에이전트일 때만 받으므로(시작 검사) 다른 에이전트의 프롬프트에는 들어가지 않는다
+  local n="$1" rules="" review=""
   [[ ! -f "$ROOT/$WORKER_RULES_FILE" ]] || rules=" 저장소의 ${WORKER_RULES_FILE} 규칙도 따라라."
-  printf '%s' "${SKILL_PREFIX}implement ${n} — 무인 루프(ticket-loop.sh)에서 실행 중이다. 사람이 답할 수 없으니 사람에게 묻거나 확인을 구하지 말고(질문 도구도 쓰지 말고) 스스로 결정해 끝까지 진행해라. PR은 병합하지 마라 — 루프가 CI 뒤에 병합한다. 진행이 불가능하면(열린 선행 이슈 포함) 이슈 #${n}에 이유를 코멘트로 남기고 PR 없이 멈춰라.${rules}"
+  [[ -z "$REVIEW_EFFORT" ]] || review=" ticket-review 스킬의 리뷰어 서브에이전트를 띄울 때마다 Agent 도구의 effort 인자에 ${REVIEW_EFFORT} 값을 줘라."
+  printf '%s' "${SKILL_PREFIX}implement ${n} — 무인 루프(ticket-loop.sh)에서 실행 중이다. 사람이 답할 수 없으니 사람에게 묻거나 확인을 구하지 말고(질문 도구도 쓰지 말고) 스스로 결정해 끝까지 진행해라. PR은 병합하지 마라 — 루프가 CI 뒤에 병합한다. 진행이 불가능하면(열린 선행 이슈 포함) 이슈 #${n}에 이유를 코멘트로 남기고 PR 없이 멈춰라.${rules}${review}"
 }
 
 # 에이전트가 실제로 떴는지 확인한다. Orca가 셸에 기동 명령을 넣을 때 앞 글자가 빠져
@@ -3148,17 +3180,50 @@ session_tokens() {
        cache_write: (map(.cache_creation_input_tokens // 0) | add), cache_read: (map(.cache_read_input_tokens // 0) | add)}' 2>/dev/null || true
 }
 
+# 티켓의 워커와 리뷰어가 실제로 돈 effort(#85) — 루프가 준 값이 아니라 세션 기록에서 읽는다. 리뷰 effort는 프롬프트로 부탁하는 것이라 워커가 따르지
+# 않을 수 있고, 그때 기록에 드러나야 한다. 기록의 assistant 줄마다 effort 필드가 있다(Claude Code 2.1.358 실측 — 문서에는 없다). 워커는 폴더 바로 아래
+# *.jsonl, 리뷰어는 subagents/ 가운데 옆 meta.json의 description에 review·리뷰 가 든 것이다. description은 워커가 지어 쓰는 글이라 표기가 흔들린다
+# (실측 "Standards review of #N"·"Spec 축 리뷰 #N"·"표준 리뷰 #N", 리뷰가 아닌 것은 "화면 확인 #N"). 수습 세션(loop-triage-N-…)은 워커가 아니라 뺀다.
+# stdin 세션 기록 폴더들, $1 이슈 번호, $2 이 시각부터(session_tokens와 같다) → {effort, review_effort} — 찾은 것만. 값이 여럿이면 나온 순서로 ", ".
+# 리뷰어가 하나도 없으면 review_effort 대신 서브에이전트 전체의 레벨별 개수 subagent_efforts
+session_efforts() {
+  local n="$1" since="$2" d f role desc
+  while IFS= read -r d; do
+    [[ -d "$d" && "$d" != *-loop-triage-"$n"-* ]] || continue
+    while IFS= read -r -d '' f; do
+      if [[ "${f%/*}" == "$d" ]]; then role=worker
+      elif [[ "$f" == */subagents/* ]]; then
+        desc="$(jq -r '.description // ""' "${f%.jsonl}.meta.json" 2>/dev/null || true)"
+        if grep -Eqi 'review|리뷰' <<<"$desc"; then role=reviewer; else role=other; fi
+      else continue; fi
+      jq -nRc --arg role "$role" --arg file "$f" --arg since "$since" '
+        inputs | fromjson? | select(type == "object" and .type == "assistant" and (.effort | type) == "string" and (.timestamp // "") >= $since)
+        | {role: $role, file: $file, at: .timestamp, effort: .effort}' "$f"
+    done < <(find "$d" -type f -name '*.jsonl' -print0 2>/dev/null)
+  done | jq -sc '
+    def uniq: reduce .[] as $e ([]; if any(.[]; . == $e) then . else . + [$e] end);
+    def levels($role): map(select(.role == $role) | .effort) | uniq | join(", ");
+    sort_by(.at)
+    | levels("worker") as $worker | levels("reviewer") as $review
+    | (group_by(.file) | map(select(.[0].role == "other") | map(.effort) | uniq | .[]) | group_by(.) | map({(.[0]): length}) | add // {}) as $other
+    | (if $worker != "" then {effort: $worker} else {} end)
+    + (if $review != "" then {review_effort: $review} elif $other != {} then {subagent_efforts: $other} else {} end)' 2>/dev/null || true
+}
+
 record_ticket() {
   local result="$1" reason="${2:-}" file="$RECORDS_FILE" spec   # RECORDS_FILE은 시작 때 절대 경로로 굳혔다
   [[ "$LOG_FILE" != "/dev/null" ]] || return 0
   phase ""   # 열린 단계(멈춘 때의 구현·CI 등)를 지금 닫는다
   mkdir -p "$(dirname "$file")"
   spec="$(spec_of_ticket "$CUR_N")"
-  local tokens="" paths=() f
+  local tokens="" efforts="" dirs paths=() f
   if [[ "$AGENT" == claude ]]; then
     while IFS= read -r f; do [[ -z "$f" ]] || paths+=("$f"); done <<<"${CUR_AGENT_PATHS:-}"
-    tokens="$(ticket_session_dirs "$CUR_N" ${paths[@]+"${paths[@]}"} | session_tokens "$CUR_STARTED_ISO")"
+    dirs="$(ticket_session_dirs "$CUR_N" ${paths[@]+"${paths[@]}"})"
+    tokens="$(session_tokens "$CUR_STARTED_ISO" <<<"$dirs")"
+    efforts="$(session_efforts "$CUR_N" "$CUR_STARTED_ISO" <<<"$dirs")"
   fi
+  [[ -n "$efforts" ]] || efforts='{}'
   jq -cn --argjson spec "${spec:-0}" --argjson issue "$CUR_N" --arg title "$CUR_TITLE" --arg result "$result" --arg reason "$reason" \
     --arg pr "$CUR_PR" --arg pickup "${CUR_PICKUP_SEC:-}" --arg started "$CUR_STARTED_ISO" --arg finished "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
     --argjson wall "$(( $(date +%s) - CUR_STARTED ))" --arg ci "$CUR_CI_SEC" --argjson repairs "$CUR_ROUND" \
@@ -3166,7 +3231,8 @@ record_ticket() {
     --arg pmwhy "${POST_MERGE_WHY:-}" --arg pmspec "${POST_MERGE_SPEC_COMPLETE:-}" \
     --arg triage "${TRIAGE_RESULT:-}" --arg log "${LOG_FILE#"$ROOT"/}" \
     --argjson impl "${PH_IMPL:-0}" --argjson repair "${PH_REPAIR:-0}" --argjson ciwait "${PH_CI:-0}" --argjson postsec "${PH_POST:-0}" \
-    --arg tokens "$tokens" --argjson limitwait "$(limit_wait_sec)" '
+    --arg tokens "$tokens" --argjson limitwait "$(limit_wait_sec)" \
+    --argjson efforts "$efforts" --arg effort "${AGENT_EFFORT:-}" --arg review "${REVIEW_EFFORT:-}" '
     {spec: $spec, issue: $issue, title: $title, result: $result, started: $started, finished: $finished, wall_sec: $wall,
      impl_sec: $impl, repair_sec: $repair, ci_wait_sec: $ciwait, post_merge_sec: $postsec,
      repairs: $repairs, idle_false_positives: $idle, agent: $agent, log: $log}
@@ -3180,7 +3246,11 @@ record_ticket() {
     + (if $pmspec != "" then {post_merge_spec_complete: ($pmspec | split(" ") | map(select(. != "") | tonumber))} else {} end)
     + (if $tokens != "" then {tokens: ($tokens | fromjson)} else {} end)
     + (if $limitwait > 0 then {usage_limit_wait_sec: $limitwait} else {} end)
-    + (if $model != "" then {model: $model} else {} end)' >> "$file" 2>/dev/null \
+    + (if $model != "" then {model: $model} else {} end)
+    # effort — 세션 기록에 없으면 루프가 준 값을 쓰되, 실제로 돈 값과 구별되게 (requested)를 붙인다
+    + (if $effort != "" then {effort: "\($effort) (requested)"} else {} end)
+    + (if $review != "" and ($efforts | has("subagent_efforts") | not) then {review_effort: "\($review) (requested)"} else {} end)
+    + $efforts' >> "$file" 2>/dev/null \
     || log warn "#${CUR_N}: failed to write the ticket record (${file})"
 }
 
@@ -3206,6 +3276,10 @@ def post: if . == "건너뜀" then "skipped"
 # 기록 하나의 병합 뒤 검증이 받은 env(#32) — " (every, spec #60 complete)". 그 값이 없는 기록(미룬 티켓, 그 전 기록)은 빈 문자열
 def pmenv: [.post_merge_why // empty, ((.post_merge_spec_complete // []) | if length > 0 then "spec \(map("#\(.)") | join(" ")) complete" else empty end)]
            | if length > 0 then " (\(join(", ")))" else "" end;
+# 기록 하나의 effort(#85) — 모델 아래 작은 두 줄: 워커, 리뷰어(못 가른 기록은 서브에이전트의 레벨별 개수). 기록이 없으면 빈 문자열
+def effortnote: if . == null then "" elif (.effort // .review_effort // .subagent_efforts) == null then "<div class=\"muted small\">effort not recorded</div>" else
+  (if .subagent_efforts then "subagents " + (.subagent_efforts | to_entries | map("\(.key) ×\(.value)") | join(", ")) else "review \(.review_effort // "not recorded")" end) as $review
+  | @html "<div class=\"muted small\">effort \(.effort // "not recorded")<br>\($review)</div>" end;
 def pos: if . != null and . > 0 then . else null end;
 def tok: def d1($u; $s): (. / ($u / 10) | floor) as $d | "\($d / 10 | floor).\($d % 10)\($s)";   # 소수 한 자리(2.0M)
          if . == null then "—" elif . >= 1e9 then d1(1e9; "B") elif . >= 1e6 then d1(1e6; "M") elif . >= 1e3 then "\(. / 1e3 | floor)k" else "\(.)" end;
@@ -3337,9 +3411,9 @@ def noneonly($none): (sub("^[-*][ \t]+"; "") | sub("\\.+$"; "") | gsub("^\\s+|\\
       + "<td class=\"nw\">" + (if .tk == null then "—" else
           "<span title=\"input \(.tk.input // 0) · cache write \(.tk.cache_write // 0) · cache read \(.tk.cache_read // 0) · output \(.tk.output // 0)\">\(.tk.total | tok)</span>"
           + "<div class=\"muted small\">out \(.tk.output // 0 | tok)<br>new in \((.tk.input // 0) + (.tk.cache_write // 0) | tok)<br>cached \(.tk.cache_read // 0 | tok)</div>" end) + "</td>"
-      + @html "<td class=\"nw\">\(.model)</td>"
+      + @html "<td class=\"nw\">\(.model)" + (.rec | effortnote) + "</td>"
       + "<td class=\"nw\">" + (if .status == "merged-after-stop" or .rec == null and .pr.mergedAt then (.pr.mergedAt | when) elif .rec then (.rec.finished | when) else "—" end | sub(" "; "<br>")) + "</td></tr>") | join("\n"))
-  + "</tbody></table></div><footer>Elapsed is wall-clock time from when the loop created the worktree to when merge and cleanup finished. The bar under it splits that time by the three columns before it: Implementation runs from the agent's start to the PR, plus the worker's repair rounds; CI runs from the PR to the CI result (after a repair, from when the loop looked again), over every round; Post-merge check is the time its command ran, retry and bisect included; when one check covers several merged tickets (POST_MERGE_EVERY, default 4), its time is on the ticket after which it ran and the tickets before it say \"post-merge check deferred\". The grey rest (\"other\") is worktree setup, noticing the PR, merge, cleanup, port waits, usage-limit waits and triage. Records from before kit 0.9.8 have no phase times, so they are estimated: Implementation is the PR's creation time minus the start, without repairs; CI is the last run only; Post-merge check is read from the result text. Tokens are the agent's usage from its Claude Code session logs, subagents and triage sessions included: out is output, new in is input not served from the prompt cache (cache writes included), cached is input served from it. Codex workers are not counted yet. Tickets with no loop record use PR created→merged time instead. For a ticket merged outside the loop after a stop, it is the loop's time until the stop, and Finished is the merge time.</footer></main></body></html>"
+  + "</tbody></table></div><footer>Elapsed is wall-clock time from when the loop created the worktree to when merge and cleanup finished. The bar under it splits that time by the three columns before it: Implementation runs from the agent's start to the PR, plus the worker's repair rounds; CI runs from the PR to the CI result (after a repair, from when the loop looked again), over every round; Post-merge check is the time its command ran, retry and bisect included; when one check covers several merged tickets (POST_MERGE_EVERY, default 4), its time is on the ticket after which it ran and the tickets before it say \"post-merge check deferred\". The grey rest (\"other\") is worktree setup, noticing the PR, merge, cleanup, port waits, usage-limit waits and triage. Records from before kit 0.9.8 have no phase times, so they are estimated: Implementation is the PR's creation time minus the start, without repairs; CI is the last run only; Post-merge check is read from the result text. Tokens are the agent's usage from its Claude Code session logs, subagents and triage sessions included: out is output, new in is input not served from the prompt cache (cache writes included), cached is input served from it. Codex workers are not counted yet. The effort under the model is the level those logs say the worker and its review subagents ran at; (requested) marks the level the loop asked for when the logs do not say. Tickets with no loop record use PR created→merged time instead. For a ticket merged outside the loop after a stop, it is the loop's time until the stop, and Finished is the merge time.</footer></main></body></html>"
 JQ
 
 # 리포트를 기본 브라우저로 연다 — 리포트는 사람이 보라고 만든 것이라 경로를 찾아 여는 한 단계를 줄인다. REPORT_OPEN=0이면 끔.
@@ -3936,6 +4010,13 @@ pick_rc=0; targets="$(pick_targets)" || pick_rc=$?
 [[ $pick_rc -ne 1 ]] || die "could not list tickets (GitHub)"
 log "repository ${OWNER_REPO} / backend ${BACKEND_NAME} / base branch ${BASE_BRANCH} / label ${READY_LABEL}${SCOPE_LABEL:+ + ${SCOPE_LABEL}}${PARENT:+ / sub-issues of spec #${PARENT}}"
 [[ -z "$AGENT_MODEL" ]] || log "worker model: ${AGENT_MODEL} (${AGENT_MODEL_FLAG} on the agent command)"
+[[ -z "$AGENT_EFFORT" ]] || log "worker effort: ${AGENT_EFFORT} (${AGENT_EFFORT_FLAG} on the agent command)"
+[[ -z "$REVIEW_EFFORT" ]] || log "review effort: ${REVIEW_EFFORT} (asked in the worker prompt)"
+# CLAUDE_CODE_EFFORT_LEVEL은 --effort와 Agent 도구의 effort를 모두 이긴다(2026-12-29 실측, Claude Code 2.1.358). 루프의 환경변수가 워커에 닿는 것은
+# tmux에서 루프가 서버를 처음 띄울 때뿐이지만(같은 날 실측 — cmux와 이미 떠 있는 tmux 서버는 물려받지 않는다), 셸 rc에 적어 둔 값이면 워커의 셸에도 있다
+if [[ "$AGENT" == claude && -n "${AGENT_EFFORT}${REVIEW_EFFORT}" && -n "${CLAUDE_CODE_EFFORT_LEVEL:-}" ]]; then
+  log warn "note: CLAUDE_CODE_EFFORT_LEVEL=${CLAUDE_CODE_EFFORT_LEVEL} is set here — a worker whose shell has it too runs at that level, reviewers included, whatever --effort and --review-effort say"
+fi
 if [[ "$AGENT" == claude ]]; then   # 워커의 claude.ai 커넥터(#86) — claude가 아니면 붙이는 것이 없어 줄도 없다
   if [[ "$AGENT_CONNECTORS" == 1 ]]; then log "connectors: left on (AGENT_CONNECTORS=1)"
   elif [[ "$BACKEND" == orca ]]; then log "connectors: left on at first launch — Orca starts the agent itself"
