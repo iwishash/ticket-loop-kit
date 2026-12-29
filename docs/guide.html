@@ -748,7 +748,7 @@ bash scripts/ticket-loop.sh --parent 40             # 끝난 스펙이면 "No ti
   <tr><td><code>AGENT_RESTART_CMD</code></td><td><code>claude --dangerously-skip-permissions</code> / <code>codex --dangerously-bypass-approvals-and-sandbox</code></td><td>셸에서 에이전트를 띄울 명령. 워커 프롬프트가 인자로 붙는다. Orca는 기동 실패 때만, cmux·tmux는 처음부터 이 명령으로 띄운다(tmux는 뒤에 훅 설정 인자를 붙인다). Orca가 워커를 띄우는 방식과 같게 맞춘다</td></tr>
   <tr><td><code>AGENT_MODEL</code></td><td>(없음)</td><td>워커 모델. 비우면 에이전트의 평소 기본 모델이다. 주면 기동 명령 뒤에 <code>AGENT_MODEL_FLAG &lt;모델&gt;</code>을 붙인다. <code>--model</code>이 이긴다. cmux·tmux만 — Orca는 에이전트를 직접 띄우고 인자를 Orca 설정에서만 받으므로 시작 때 멈춘다</td></tr>
   <tr><td><code>AGENT_MODEL_FLAG</code></td><td><code>--model</code> / <code>--model</code></td><td>모델을 고르는 기동 명령 인자. 다른 <code>AGENT</code>면 직접 적는다(비어 있는데 모델을 주면 시작 때 멈춘다)</td></tr>
-  <tr><td><code>AGENT_EFFORT</code></td><td>(없음)</td><td>워커 effort. 비우면 그 컴퓨터의 사용자 설정이나 모델 기본값이다. 주면 기동 명령 뒤에 <code>AGENT_EFFORT_FLAG &lt;레벨&gt;</code>을 붙인다(값은 검사하지 않는다). <code>--effort</code>가 이긴다. Orca에서는 시작 때 멈춘다. 워커의 셸에 <code>CLAUDE_CODE_EFFORT_LEVEL</code>이 있으면 그 값이 이기므로, 루프를 돌리는 곳에 있으면 note 한 줄을 남긴다</td></tr>
+  <tr><td><code>AGENT_EFFORT</code></td><td>(없음)</td><td>워커 effort. 비우면 그 컴퓨터의 사용자 설정이나 모델 기본값이다. 주면 기동 명령 뒤에 <code>AGENT_EFFORT_FLAG &lt;레벨&gt;</code>을 붙인다(값은 검사하지 않는다). <code>--effort</code>가 이긴다. Orca에서는 시작 때 멈춘다. 워커의 셸에 <code>CLAUDE_CODE_EFFORT_LEVEL</code>이 있으면 그 값이 이기므로, effort를 줬는데 루프를 돌리는 곳에 그 변수가 있으면 note 한 줄을 남긴다</td></tr>
   <tr><td><code>AGENT_EFFORT_FLAG</code></td><td><code>--effort</code> / (없음)</td><td>effort를 고르는 기동 명령 인자. codex는 실측 전이라 비어 있다. 비어 있는데 effort를 주면 시작 때 멈춘다</td></tr>
   <tr><td><code>REVIEW_EFFORT</code></td><td>(없음 = 워커와 같다)</td><td>리뷰어 서브에이전트의 effort. 워커 프롬프트에 Agent 도구의 <code>effort</code>를 그 값으로 주라는 문장을 덧붙인다. <code>--review-effort</code>가 이긴다. <code>AGENT</code>가 claude가 아니면 시작 때 멈춘다. 리뷰 지적을 고치는 일은 워커 effort로 돈다</td></tr>
   <tr><td><code>AGENT_CONNECTORS</code></td><td><code>0</code></td><td><code>0</code>이면 claude 워커에서 그 컴퓨터의 claude.ai 커넥터(계정에 연결한 메일·메신저·문서·DB 등의 MCP 서버)를 끈다 — 다 정해진 기동 명령 앞에 <code>export ENABLE_CLAUDEAI_MCP_SERVERS=false;</code>를 붙인다. 워커·다시 띄우기·무인 수습 세션이 모두 같고, 플러그인과 저장소의 <code>.mcp.json</code>은 그대로다. 커넥터를 쓰는 저장소는 <code>1</code>로 둔다. Orca는 첫 기동을 직접 하므로 다시 띄울 때만 꺼진다(시작 줄이 알린다). <code>AGENT</code>가 claude가 아니면 아무것도 붙이지 않는다. <code>0</code>·<code>1</code>이 아니면 시작하지 않는다(종료 코드 2)</td></tr>
@@ -900,7 +900,7 @@ pnpm run test:integration</code></pre>
 <pre class="out">[2026-10-08 22:36:14] #42 summary: wall-clock 54m, PR #46 (picked up after 19s), CI 258s, repairs 0, idle false positives 0, post-merge check passed in 212s</pre>
 <p class="small muted">"picked up after"는 PR 생성부터 루프가 다음 단계(충돌·CI 확인)로 넘어가기까지다. 몇십 초를 넘으면 2단계의 정리 대기가 상한까지 간 것이다. GitHub이 준 생성 시각이 지금보다 늦으면 지금으로 잘라 0초가 된다. 미국 서머타임이 끝나는 날 태평양 01:00–02:00(PDT)에 생긴 사건은 GitHub API가 1시간 뒤로 돌려준다. 1분 넘게 늦으면 <code>PR #N: GitHub reports it created at …, …s from now — using now</code> 경고가 남는다.</p>
 <p class="small muted">이 줄들이 <code>/retro</code>의 1차 자료다. 오래 걸린 티켓, 수리가 잦은 티켓, idle 오판이 많은 티켓을 찾아 원인을 본다.</p>
-<p>같은 내용에 모델(터미널 화면에서 읽은 <code>MODEL_REGEX</code> 결과)과 시작·종료 시각을 더한 한 줄을 <code>RECORDS_FILE</code>(JSONL)에도 덧붙인다. <code>--no-merge</code>로 끝난 티켓은 <code>no-merge</code>, 처리 중 루프가 멈춘 티켓은 <code>stopped</code>(멈춘 이유 포함)로 남는다. 병합 뒤 검증 결과(<code>post_merge</code>)는 루프가 병합한 티켓에만 있다 — 병합 전에 멈춘 티켓에는 없다. 검증을 돌린 티켓에는 그 검증 명령이 받은 env(<code>post_merge_why</code>, 스펙을 끝낸 병합을 덮었으면 <code>post_merge_spec_complete</code> — 6단계)도 남는다. <code>effort</code>·<code>review_effort</code>는 워커와 리뷰어 서브에이전트가 실제로 돈 effort를 Claude Code 세션 기록에서 읽은 값이다. 리뷰어를 가르지 못하면 <code>subagent_efforts</code>에 서브에이전트를 레벨별로 세고, 세션 기록에 없으면 루프가 준 값에 <code>(requested)</code>를 붙인다. <code>log</code>는 그 티켓을 처리한 실행의 로그 파일이다. 로그는 날짜별 파일이라, 멈췄다가 다른 날 이어 간 스펙은 로그가 여러 파일로 나뉜다. 로그는 사람이 읽고, 기록은 리포트와 회고 안내가 읽는다.</p>
+<p>같은 내용에 모델(터미널 화면에서 읽은 <code>MODEL_REGEX</code> 결과)과 시작·종료 시각을 더한 한 줄을 <code>RECORDS_FILE</code>(JSONL)에도 덧붙인다. <code>--no-merge</code>로 끝난 티켓은 <code>no-merge</code>, 처리 중 루프가 멈춘 티켓은 <code>stopped</code>(멈춘 이유 포함)로 남는다. 병합 뒤 검증 결과(<code>post_merge</code>)는 루프가 병합한 티켓에만 있다 — 병합 전에 멈춘 티켓에는 없다. 검증을 돌린 티켓에는 그 검증 명령이 받은 env(<code>post_merge_why</code>, 스펙을 끝낸 병합을 덮었으면 <code>post_merge_spec_complete</code> — 6단계)도 남는다. <code>effort</code>·<code>review_effort</code>는 워커와 리뷰어 서브에이전트가 실제로 돈 effort를 Claude Code 세션 기록에서 읽은 값이다. 리뷰어를 가르지 못하면 <code>subagent_efforts</code>에 서브에이전트를 레벨별로 세고, 세션 기록에 effort가 하나도 없으면 루프가 준 값에 <code>(requested)</code>를 붙인다. 돌지 않은 리뷰는 메우지 않는다. <code>log</code>는 그 티켓을 처리한 실행의 로그 파일이다. 로그는 날짜별 파일이라, 멈췄다가 다른 날 이어 간 스펙은 로그가 여러 파일로 나뉜다. 로그는 사람이 읽고, 기록은 리포트와 회고 안내가 읽는다.</p>
 <p><code>impl_sec</code>·<code>repair_sec</code>·<code>ci_wait_sec</code>·<code>post_merge_sec</code>는 경과 시간(<code>wall_sec</code>)을 단계별로 나눈 값이다(0.9.8부터, 초).</p>
 <ul>
   <li><b>구현</b>: 에이전트가 뜬 때부터 PR이 열린 때(GitHub 시각, 지금보다 늦으면 지금)까지.</li>
@@ -933,7 +933,7 @@ pnpm run test:integration</code></pre>
   <tr><td>Post-merge check</td><td>병합 뒤 검증 명령(<code>POST_MERGE_CMD</code>, 예시 저장소에서는 통합 테스트)이 돈 시간(<code>post_merge_sec</code>). 재실행·이분 탐색 포함, 포트 대기 제외. 묶어 돌리면(<code>POST_MERGE_EVERY</code>) 그 검증을 돌린 티켓에 들고, 앞 티켓은 "—"이다.<br>0.9.7 이하 기록은 결과 문자열의 초를 더한다(재실행이면 첫 실행 + 재실행)</td></tr>
   <tr><td>Elapsed</td><td>기록의 벽시계(워크트리 생성 → 병합·정리).<ul><li>아래 막대: 경과 시간을 앞의 세 열(열 이름 앞 점의 색)과 회색 나머지로 나눈다. 회색은 워크트리 준비, PR을 알아채기, 병합·정리, 포트 대기, 무인 수습이다.</li><li>나머지가 1분 이상이면 "other …"라고 적는다.</li><li>멈춘 뒤 병합된 티켓: 멈출 때까지의 루프 시간이고 "loop, until the stop"이라고 표시한다.</li><li>기록이 없는 티켓(다른 PC·사람이 처리): PR 생성 → 병합 시간으로 대신하고 "PR created→merged"라고 표시한다. 막대는 없다.</li></ul></td></tr>
   <tr><td>Tokens</td><td>기록의 <code>tokens</code>를 보인다.<ul><li>첫 줄: 네 값의 합.</li><li>아래: out(출력), new in(캐시 밖 입력 + 캐시 쓰기), cached(캐시에서 읽은 입력).</li><li>정확한 값은 마우스를 올리면 보인다.</li></ul>기록에 없는 티켓(0.9.7 이하 등)은 리포트를 그릴 때 그 기록의 시작~끝 시각으로 세션 기록에서 다시 센다. 이때는 cmux·tmux의 <code>WORKTREE_DIR</code>로 찾으므로, Orca로 돈 지난 티켓과 세션 기록이 지워진 티켓(Claude Code는 기본 30일 뒤 지운다)은 "—"다</td></tr>
-  <tr><td>Model</td><td>기록의 모델. 없으면 "not recorded". 그 아래에 워커와 리뷰어가 실제로 돈 effort(<code>effort medium</code>, <code>review high</code>)</td></tr>
+  <tr><td>Model</td><td>기록의 모델. 없으면 "not recorded". 그 아래에 워커와 리뷰어가 실제로 돈 effort(<code>effort medium</code>, <code>review high</code>). 리뷰어를 가르지 못했으면 서브에이전트의 레벨별 개수(<code>subagents high ×2</code>), 루프가 준 값으로 대신했으면 <code>(requested)</code>가 붙고, 없으면 "not recorded"</td></tr>
   <tr><td>Finished</td><td>기록의 종료 시각. 기록이 없거나 멈춘 뒤 병합된 티켓은 PR 병합 시각</td></tr>
 </table>
 <p>머리에는 스펙 완료 여부(하위 티켓 전부 닫힘), 병합 건수, 기록 있는 티켓의 벽시계 합계, 구현·CI·병합 뒤 검증 시간의 합계, 토큰 합계(출력 토큰), 쓰인 모델이 요약된다. <code>REPORT_DECISIONS_HEADING</code>을 지정하면(예: <code>사람 확인 필요</code>) 그 아래에 <b>사람이 봐야 할 절 모음</b>이 붙는다 — 각 티켓 PR 본문에서 제목이 글자 그대로 같은 마크다운 절을 뽑아 티켓·PR 링크와 함께 원문 그대로 보이고, KPI에 건수를, 절이 있는 행의 Result brief에 표시(⚑)를 단다. 절이 없거나 비어 있는 PR, 본문이 <code>없음</code>·<code>- 없음</code>·<code>N/A.</code>처럼 없음 표시뿐인 PR(<code>REPORT_DECISIONS_NONE</code>)은 나오지 않고, 하나도 없으면 블록도 없다. 무인 루프의 워커는 스펙과 다르게 정했거나 스펙이 사람에게 남긴 결정을 내린 것을 PR 본문에 적는데, 0.9.15까지는 그것을 보려면 병합된 PR을 하나씩 열어야 했다(rental-portal 스펙 #313: 14개 PR의 "남은 판단 사항" 116줄 가운데 사람이 정할 것은 두 건). 리포트 로그 줄과 회고 안내 줄에도 건수가 붙는다. 같은 스펙은 같은 파일을 덮어쓰므로, 끝난 스펙의 리포트를 다시 뽑으려면 <code>--parent</code>로 한 번 더 돌리면 된다(티켓이 없으면 리포트만 만들고 끝난다). 생성에 실패해도 루프 결과는 바뀌지 않고(로그 한 줄), 이전 리포트는 그대로 남는다. 리포트는 jq 하나로 그리므로 의존 도구가 늘지 않는다. 표를 더 풍부하게 만들고 싶으면(PR 본문의 "검증" 절까지) 저장소 스크립트로 분리한다 — 예시 저장소는 TypeScript 생성기(<code>scripts/loop-report.ts</code>)와 단위 테스트로 뽑아 갔다.</p>
@@ -1328,7 +1328,7 @@ CI에서 돌릴 수 있으면 CI에 넣는 편이 가장 낫다. 병합 전에 �
 실측에서 가장 컸던 것은 반복 검증과 큰 화면 캡처였다. ① 검증을 두 층으로 나눠 전체 묶음을 첫 커밋 앞에서 한 번만 돌리고, 리뷰 반영 커밋 앞은 빠른 검사와 바뀐 테스트 파일로 줄인다 — 전체는 PR의 CI가 돈다(4장 11단계). ② 스크린샷은 작게 한 장. ③ <code>CLAUDE.md</code>를 포인터로 줄인다. 워커는 티켓마다 새로 읽는다. ④ "새 API를 추가하면 이 테스트와 이 문서도 바꾼다" 같은 함께 바꿀 목록을 문서로 두고 <code>implement</code>가 먼저 읽게 하면, 실패를 하나씩 겪으며 찾는 왕복이 줄어든다. 스펙 리포트(7장 9단계)의 구현 시간과 토큰 열로 어느 티켓이 오래 걸리고 많이 썼는지 보고 <code>/retro</code>로 원인을 찾는다.</p>
 
 <p><b>Q. 워커 모델이나 Claude Code 옵션을 바꾸려면?</b><br>
-<code>worktree create --agent claude</code>는 Orca에 설정된 실행기를 쓰고, 호출마다 플래그를 넘기지 않는다. 모델·권한 같은 설정은 저장소의 <code>.claude/settings.json</code>이나 Orca의 에이전트 설정(에이전트 기본 인자)에서 바꾼다. 그래서 Orca 백엔드에서 <code>--model</code>·<code>AGENT_MODEL</code>을 주면 루프가 시작하지 않는다 — 루프가 다시 띄운 워커만 모델이 달라지기 때문이다. cmux·tmux 백엔드는 루프의 <code>AGENT_RESTART_CMD</code>로 띄우므로 모델은 <code>--model opus</code>(이번 실행만)나 <code>loop.env</code>의 <code>AGENT_MODEL</code>로, 워커 effort는 <code>--effort medium</code>이나 <code>AGENT_EFFORT</code>로 고르고, 다른 플래그는 <code>AGENT_RESTART_CMD</code>에 넣는다. 리뷰만 다른 effort로 돌리려면 <code>--review-effort high</code>나 <code>REVIEW_EFFORT</code>를 준다 — 이쪽은 프롬프트로 부탁하므로 Orca에서도 된다. cmux·tmux 백엔드의 claude 워커는 claude.ai 커넥터를 끈 채 뜨므로(Orca는 루프가 다시 띄울 때만), 워커가 커넥터를 써야 하면 <code>loop.env</code>에 <code>AGENT_CONNECTORS="${AGENT_CONNECTORS:-1}"</code>을 적는다. 리포트의 모델 칸은 설정값이 아니라 워커 화면에서 읽은 이름이다.</p>
+<code>worktree create --agent claude</code>는 Orca에 설정된 실행기를 쓰고, 호출마다 플래그를 넘기지 않는다. 모델·권한 같은 설정은 저장소의 <code>.claude/settings.json</code>이나 Orca의 에이전트 설정(에이전트 기본 인자)에서 바꾼다. 그래서 Orca 백엔드에서 <code>--model</code>·<code>AGENT_MODEL</code>을 주면 루프가 시작하지 않는다 — 루프가 다시 띄운 워커만 모델이 달라지기 때문이다. cmux·tmux 백엔드는 루프의 <code>AGENT_RESTART_CMD</code>로 띄우므로 모델은 <code>--model opus</code>(이번 실행만)나 <code>loop.env</code>의 <code>AGENT_MODEL</code>로, 워커 effort는 <code>--effort medium</code>이나 <code>AGENT_EFFORT</code>로 고르고, 다른 플래그는 <code>AGENT_RESTART_CMD</code>에 넣는다. 리뷰만 다른 effort로 돌리려면 <code>--review-effort high</code>나 <code>REVIEW_EFFORT</code>를 준다 — 이쪽은 프롬프트로 부탁하므로 Orca에서도 된다. cmux·tmux 백엔드의 claude 워커는 claude.ai 커넥터를 끈 채 뜨므로(Orca는 루프가 다시 띄울 때만), 워커가 커넥터를 써야 하면 <code>loop.env</code>에 <code>AGENT_CONNECTORS="${AGENT_CONNECTORS:-1}"</code>을 적는다. 리포트의 모델 칸은 설정값이 아니라 워커 화면에서 읽은 이름이고, 그 아래 effort는 세션 기록에서 읽은 값이다.</p>
 
 <p><b>Q. GitLab이나 다른 트래커에서도 쓸 수 있나?</b><br>
 스킬은 GitLab·로컬 파일 트래커도 지원한다. 하지만 이 루프 스크립트는 <code>gh</code>와 GitHub의 선행 관계 API를 쓴다. 다른 트래커에서는 대상 선택(<code>candidates</code>, <code>blocked_by</code>), PR 조회, 병합 함수를 그 트래커 CLI로 바꿔야 한다.</p>
@@ -1949,7 +1949,8 @@ fi
 # 모델과 같은 길이다 — 기동 명령의 인자로 붙이고, Orca에서는 받지 않는다. 주지 않으면 그 컴퓨터의 사용자 설정(modelSettings)이나 모델 기본값으로
 # 돌아 컴퓨터마다 다르다(#85). 값은 검사하지 않고 그대로 넘긴다
 if [[ -n "$AGENT_EFFORT" ]]; then
-  [[ "$BACKEND" != orca ]] || { echo "--effort / AGENT_EFFORT is not supported on the Orca backend: Orca launches the agent itself and takes its arguments only from Orca settings (agent default args). Add '${AGENT_EFFORT_FLAG:---effort} ${AGENT_EFFORT}' there, or use BACKEND=cmux|tmux." &gt;&amp;2; exit 2; }
+  effort_arg="the effort argument of ${AGENT}"; [[ -z "$AGENT_EFFORT_FLAG" ]] || effort_arg="'${AGENT_EFFORT_FLAG} ${AGENT_EFFORT}'"
+  [[ "$BACKEND" != orca ]] || { echo "--effort / AGENT_EFFORT is not supported on the Orca backend: Orca launches the agent itself and takes its arguments only from Orca settings (agent default args). Add ${effort_arg} there, or use BACKEND=cmux|tmux." &gt;&amp;2; exit 2; }
   [[ -n "$AGENT_EFFORT_FLAG" ]] || { echo "AGENT=${AGENT} has no effort argument preset. Set AGENT_EFFORT_FLAG in .ticket-loop/loop.env (e.g. --effort)." &gt;&amp;2; exit 2; }
   AGENT_RESTART_CMD="$AGENT_RESTART_CMD $AGENT_EFFORT_FLAG $(printf %q "$AGENT_EFFORT")"
 fi
@@ -4672,8 +4673,10 @@ session_tokens() {
 
 # 티켓의 워커와 리뷰어가 실제로 돈 effort(#85) — 루프가 준 값이 아니라 세션 기록에서 읽는다. 리뷰 effort는 프롬프트로 부탁하는 것이라 워커가 따르지
 # 않을 수 있고, 그때 기록에 드러나야 한다. 기록의 assistant 줄마다 effort 필드가 있다(Claude Code 2.1.358 실측 — 문서에는 없다). 워커는 폴더 바로 아래
-# *.jsonl, 리뷰어는 subagents/ 가운데 옆 meta.json의 description에 review·리뷰 가 든 것이다. description은 워커가 지어 쓰는 글이라 표기가 흔들린다
-# (실측 "Standards review of #N"·"Spec 축 리뷰 #N"·"표준 리뷰 #N", 리뷰가 아닌 것은 "화면 확인 #N"). 수습 세션(loop-triage-N-…)은 워커가 아니라 뺀다.
+# *.jsonl, 리뷰어는 subagents/ 가운데 옆 meta.json의 description에 review·리뷰 와 축 이름(Standards·Spec·표준·스펙)이 함께 든 것이다. description은
+# 워커가 지어 쓰는 글이라 표기가 흔들리고, 리뷰 뒤의 화면 재확인도 review를 단다("Re-check screens after review fixes") — review만 보면 지시를 지킨
+# 워커가 어긴 것처럼 남는다. 실측(2026-12-29, 워커 폴더 417개의 서브에이전트 1,238개): 리뷰어는 모두 축 이름을 달았고, review만 단 것은 모두
+# 재확인이었다. 수습 세션(loop-triage-N-…)은 워커가 아니라 뺀다.
 # stdin 세션 기록 폴더들, $1 이슈 번호, $2 이 시각부터(session_tokens와 같다) → {effort, review_effort} — 찾은 것만. 값이 여럿이면 나온 순서로 ", ".
 # 리뷰어가 하나도 없으면 review_effort 대신 서브에이전트 전체의 레벨별 개수 subagent_efforts
 session_efforts() {
@@ -4684,7 +4687,8 @@ session_efforts() {
       if [[ "${f%/*}" == "$d" ]]; then role=worker
       elif [[ "$f" == */subagents/* ]]; then
         desc="$(jq -r '.description // ""' "${f%.jsonl}.meta.json" 2&gt;/dev/null || true)"
-        if grep -Eqi 'review|리뷰' &lt;&lt;&lt;"$desc"; then role=reviewer; else role=other; fi
+        role=other
+        if grep -Eqi 'review|리뷰' &lt;&lt;&lt;"$desc" &amp;&amp; grep -Eqi 'standard|spec|표준|스펙' &lt;&lt;&lt;"$desc"; then role=reviewer; fi
       else continue; fi
       jq -nRc --arg role "$role" --arg file "$f" --arg since "$since" '
         inputs | fromjson? | select(type == "object" and .type == "assistant" and (.effort | type) == "string" and (.timestamp // "") &gt;= $since)
@@ -4722,7 +4726,7 @@ record_ticket() {
     --arg triage "${TRIAGE_RESULT:-}" --arg log "${LOG_FILE#"$ROOT"/}" \
     --argjson impl "${PH_IMPL:-0}" --argjson repair "${PH_REPAIR:-0}" --argjson ciwait "${PH_CI:-0}" --argjson postsec "${PH_POST:-0}" \
     --arg tokens "$tokens" --argjson limitwait "$(limit_wait_sec)" \
-    --argjson efforts "$efforts" --arg effort "${AGENT_EFFORT:-}" --arg review "${REVIEW_EFFORT:-}" '
+    --argjson used_efforts "$efforts" --arg asked_effort "${AGENT_EFFORT:-}" --arg asked_review "${REVIEW_EFFORT:-}" '
     {spec: $spec, issue: $issue, title: $title, result: $result, started: $started, finished: $finished, wall_sec: $wall,
      impl_sec: $impl, repair_sec: $repair, ci_wait_sec: $ciwait, post_merge_sec: $postsec,
      repairs: $repairs, idle_false_positives: $idle, agent: $agent, log: $log}
@@ -4737,10 +4741,11 @@ record_ticket() {
     + (if $tokens != "" then {tokens: ($tokens | fromjson)} else {} end)
     + (if $limitwait &gt; 0 then {usage_limit_wait_sec: $limitwait} else {} end)
     + (if $model != "" then {model: $model} else {} end)
-    # effort — 세션 기록에 없으면 루프가 준 값을 쓰되, 실제로 돈 값과 구별되게 (requested)를 붙인다
-    + (if $effort != "" then {effort: "\($effort) (requested)"} else {} end)
-    + (if $review != "" and ($efforts | has("subagent_efforts") | not) then {review_effort: "\($review) (requested)"} else {} end)
-    + $efforts' &gt;&gt; "$file" 2&gt;/dev/null \
+    # effort — 세션 기록에 effort가 하나도 없을 때만 루프가 준 값을 쓰고, 실제로 돈 값과 구별되게 (requested)를 붙인다. 워커의 값은 읽혔는데
+    # 리뷰어의 값이 없으면 리뷰가 돌지 않은 것이라(리뷰 전에 멈춤 등) 메우지 않는다
+    + (if $used_efforts != {} then $used_efforts else
+         (if $asked_effort != "" then {effort: "\($asked_effort) (requested)"} else {} end)
+         + (if $asked_review != "" then {review_effort: "\($asked_review) (requested)"} else {} end) end)' &gt;&gt; "$file" 2&gt;/dev/null \
     || log warn "#${CUR_N}: failed to write the ticket record (${file})"
 }
 
@@ -5503,7 +5508,7 @@ log "repository ${OWNER_REPO} / backend ${BACKEND_NAME} / base branch ${BASE_BRA
 [[ -z "$AGENT_EFFORT" ]] || log "worker effort: ${AGENT_EFFORT} (${AGENT_EFFORT_FLAG} on the agent command)"
 [[ -z "$REVIEW_EFFORT" ]] || log "review effort: ${REVIEW_EFFORT} (asked in the worker prompt)"
 # CLAUDE_CODE_EFFORT_LEVEL은 --effort와 Agent 도구의 effort를 모두 이긴다(2026-12-29 실측, Claude Code 2.1.358). 루프의 환경변수가 워커에 닿는 것은
-# tmux에서 루프가 서버를 처음 띄울 때뿐이지만(같은 날 실측 — cmux와 이미 떠 있는 tmux 서버는 물려받지 않는다), 셸 rc에 적어 둔 값이면 워커의 셸에도 있다
+# tmux에서 루프가 서버를 처음 띄울 때뿐이지만(같은 날 실측 — cmux와 이미 떠 있는 tmux 서버는 물려받지 않는다. Orca는 재지 않았다), 셸 rc에 적어 둔 값이면 워커의 셸에도 있다
 if [[ "$AGENT" == claude &amp;&amp; -n "${AGENT_EFFORT}${REVIEW_EFFORT}" &amp;&amp; -n "${CLAUDE_CODE_EFFORT_LEVEL:-}" ]]; then
   log warn "note: CLAUDE_CODE_EFFORT_LEVEL=${CLAUDE_CODE_EFFORT_LEVEL} is set here — a worker whose shell has it too runs at that level, reviewers included, whatever --effort and --review-effort say"
 fi

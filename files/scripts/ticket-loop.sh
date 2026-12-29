@@ -459,7 +459,8 @@ fi
 # 모델과 같은 길이다 — 기동 명령의 인자로 붙이고, Orca에서는 받지 않는다. 주지 않으면 그 컴퓨터의 사용자 설정(modelSettings)이나 모델 기본값으로
 # 돌아 컴퓨터마다 다르다(#85). 값은 검사하지 않고 그대로 넘긴다
 if [[ -n "$AGENT_EFFORT" ]]; then
-  [[ "$BACKEND" != orca ]] || { echo "--effort / AGENT_EFFORT is not supported on the Orca backend: Orca launches the agent itself and takes its arguments only from Orca settings (agent default args). Add '${AGENT_EFFORT_FLAG:---effort} ${AGENT_EFFORT}' there, or use BACKEND=cmux|tmux." >&2; exit 2; }
+  effort_arg="the effort argument of ${AGENT}"; [[ -z "$AGENT_EFFORT_FLAG" ]] || effort_arg="'${AGENT_EFFORT_FLAG} ${AGENT_EFFORT}'"
+  [[ "$BACKEND" != orca ]] || { echo "--effort / AGENT_EFFORT is not supported on the Orca backend: Orca launches the agent itself and takes its arguments only from Orca settings (agent default args). Add ${effort_arg} there, or use BACKEND=cmux|tmux." >&2; exit 2; }
   [[ -n "$AGENT_EFFORT_FLAG" ]] || { echo "AGENT=${AGENT} has no effort argument preset. Set AGENT_EFFORT_FLAG in .ticket-loop/loop.env (e.g. --effort)." >&2; exit 2; }
   AGENT_RESTART_CMD="$AGENT_RESTART_CMD $AGENT_EFFORT_FLAG $(printf %q "$AGENT_EFFORT")"
 fi
@@ -3182,8 +3183,10 @@ session_tokens() {
 
 # 티켓의 워커와 리뷰어가 실제로 돈 effort(#85) — 루프가 준 값이 아니라 세션 기록에서 읽는다. 리뷰 effort는 프롬프트로 부탁하는 것이라 워커가 따르지
 # 않을 수 있고, 그때 기록에 드러나야 한다. 기록의 assistant 줄마다 effort 필드가 있다(Claude Code 2.1.358 실측 — 문서에는 없다). 워커는 폴더 바로 아래
-# *.jsonl, 리뷰어는 subagents/ 가운데 옆 meta.json의 description에 review·리뷰 가 든 것이다. description은 워커가 지어 쓰는 글이라 표기가 흔들린다
-# (실측 "Standards review of #N"·"Spec 축 리뷰 #N"·"표준 리뷰 #N", 리뷰가 아닌 것은 "화면 확인 #N"). 수습 세션(loop-triage-N-…)은 워커가 아니라 뺀다.
+# *.jsonl, 리뷰어는 subagents/ 가운데 옆 meta.json의 description에 review·리뷰 와 축 이름(Standards·Spec·표준·스펙)이 함께 든 것이다. description은
+# 워커가 지어 쓰는 글이라 표기가 흔들리고, 리뷰 뒤의 화면 재확인도 review를 단다("Re-check screens after review fixes") — review만 보면 지시를 지킨
+# 워커가 어긴 것처럼 남는다. 실측(2026-12-29, 워커 폴더 417개의 서브에이전트 1,238개): 리뷰어는 모두 축 이름을 달았고, review만 단 것은 모두
+# 재확인이었다. 수습 세션(loop-triage-N-…)은 워커가 아니라 뺀다.
 # stdin 세션 기록 폴더들, $1 이슈 번호, $2 이 시각부터(session_tokens와 같다) → {effort, review_effort} — 찾은 것만. 값이 여럿이면 나온 순서로 ", ".
 # 리뷰어가 하나도 없으면 review_effort 대신 서브에이전트 전체의 레벨별 개수 subagent_efforts
 session_efforts() {
@@ -3194,7 +3197,8 @@ session_efforts() {
       if [[ "${f%/*}" == "$d" ]]; then role=worker
       elif [[ "$f" == */subagents/* ]]; then
         desc="$(jq -r '.description // ""' "${f%.jsonl}.meta.json" 2>/dev/null || true)"
-        if grep -Eqi 'review|리뷰' <<<"$desc"; then role=reviewer; else role=other; fi
+        role=other
+        if grep -Eqi 'review|리뷰' <<<"$desc" && grep -Eqi 'standard|spec|표준|스펙' <<<"$desc"; then role=reviewer; fi
       else continue; fi
       jq -nRc --arg role "$role" --arg file "$f" --arg since "$since" '
         inputs | fromjson? | select(type == "object" and .type == "assistant" and (.effort | type) == "string" and (.timestamp // "") >= $since)
@@ -3232,7 +3236,7 @@ record_ticket() {
     --arg triage "${TRIAGE_RESULT:-}" --arg log "${LOG_FILE#"$ROOT"/}" \
     --argjson impl "${PH_IMPL:-0}" --argjson repair "${PH_REPAIR:-0}" --argjson ciwait "${PH_CI:-0}" --argjson postsec "${PH_POST:-0}" \
     --arg tokens "$tokens" --argjson limitwait "$(limit_wait_sec)" \
-    --argjson efforts "$efforts" --arg effort "${AGENT_EFFORT:-}" --arg review "${REVIEW_EFFORT:-}" '
+    --argjson used_efforts "$efforts" --arg asked_effort "${AGENT_EFFORT:-}" --arg asked_review "${REVIEW_EFFORT:-}" '
     {spec: $spec, issue: $issue, title: $title, result: $result, started: $started, finished: $finished, wall_sec: $wall,
      impl_sec: $impl, repair_sec: $repair, ci_wait_sec: $ciwait, post_merge_sec: $postsec,
      repairs: $repairs, idle_false_positives: $idle, agent: $agent, log: $log}
@@ -3247,10 +3251,11 @@ record_ticket() {
     + (if $tokens != "" then {tokens: ($tokens | fromjson)} else {} end)
     + (if $limitwait > 0 then {usage_limit_wait_sec: $limitwait} else {} end)
     + (if $model != "" then {model: $model} else {} end)
-    # effort — 세션 기록에 없으면 루프가 준 값을 쓰되, 실제로 돈 값과 구별되게 (requested)를 붙인다
-    + (if $effort != "" then {effort: "\($effort) (requested)"} else {} end)
-    + (if $review != "" and ($efforts | has("subagent_efforts") | not) then {review_effort: "\($review) (requested)"} else {} end)
-    + $efforts' >> "$file" 2>/dev/null \
+    # effort — 세션 기록에 effort가 하나도 없을 때만 루프가 준 값을 쓰고, 실제로 돈 값과 구별되게 (requested)를 붙인다. 워커의 값은 읽혔는데
+    # 리뷰어의 값이 없으면 리뷰가 돌지 않은 것이라(리뷰 전에 멈춤 등) 메우지 않는다
+    + (if $used_efforts != {} then $used_efforts else
+         (if $asked_effort != "" then {effort: "\($asked_effort) (requested)"} else {} end)
+         + (if $asked_review != "" then {review_effort: "\($asked_review) (requested)"} else {} end) end)' >> "$file" 2>/dev/null \
     || log warn "#${CUR_N}: failed to write the ticket record (${file})"
 }
 
@@ -4013,7 +4018,7 @@ log "repository ${OWNER_REPO} / backend ${BACKEND_NAME} / base branch ${BASE_BRA
 [[ -z "$AGENT_EFFORT" ]] || log "worker effort: ${AGENT_EFFORT} (${AGENT_EFFORT_FLAG} on the agent command)"
 [[ -z "$REVIEW_EFFORT" ]] || log "review effort: ${REVIEW_EFFORT} (asked in the worker prompt)"
 # CLAUDE_CODE_EFFORT_LEVEL은 --effort와 Agent 도구의 effort를 모두 이긴다(2026-12-29 실측, Claude Code 2.1.358). 루프의 환경변수가 워커에 닿는 것은
-# tmux에서 루프가 서버를 처음 띄울 때뿐이지만(같은 날 실측 — cmux와 이미 떠 있는 tmux 서버는 물려받지 않는다), 셸 rc에 적어 둔 값이면 워커의 셸에도 있다
+# tmux에서 루프가 서버를 처음 띄울 때뿐이지만(같은 날 실측 — cmux와 이미 떠 있는 tmux 서버는 물려받지 않는다. Orca는 재지 않았다), 셸 rc에 적어 둔 값이면 워커의 셸에도 있다
 if [[ "$AGENT" == claude && -n "${AGENT_EFFORT}${REVIEW_EFFORT}" && -n "${CLAUDE_CODE_EFFORT_LEVEL:-}" ]]; then
   log warn "note: CLAUDE_CODE_EFFORT_LEVEL=${CLAUDE_CODE_EFFORT_LEVEL} is set here — a worker whose shell has it too runs at that level, reviewers included, whatever --effort and --review-effort say"
 fi

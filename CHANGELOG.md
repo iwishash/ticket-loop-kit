@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.40 — 2026-12-29
+## 0.9.40 — 2026-12-30
 
 개선 하나(#85)다. 루프는 워커를 effort 인자 없이 띄웠다. effort는 루프를 돌리는 컴퓨터의 사용자 설정(`modelSettings.<모델>.effortLevel`)이나 모델 기본값으로 정해졌고, 어느 값으로 돌았는지 `tickets.jsonl`에도 스펙 리포트에도 남지 않았다. 구현과 리뷰를 다른 effort로 돌릴 길도 없었다. 실측(소비 저장소 한 곳, 최근 워커 세션 25건, 2026-12-29): 워커도 리뷰어도 모두 `xhigh`였다.
 
@@ -15,10 +15,11 @@
 - **시작 줄(`--dry-run` 포함).** 준 것만 찍는다: `worker effort: medium (--effort on the agent command)`, `review effort: high (asked in the worker prompt)`. 환경변수 `CLAUDE_CODE_EFFORT_LEVEL`은 `--effort`와 Agent 도구의 `effort`를 모두 이긴다(실측). effort를 줬는데 루프를 돌리는 곳에 그 변수가 있으면 note 한 줄을 남긴다. 워커가 루프의 환경변수를 물려받는 것은 tmux에서 루프가 서버를 처음 띄울 때뿐이지만(cmux와 이미 떠 있는 tmux 서버는 물려받지 않는다), 셸 시작 파일에 적어 둔 값이면 워커의 셸에도 있다.
 - **기록과 리포트.**
   - 티켓 기록에 `effort`(워커)와 `review_effort`(리뷰어)가 남는다. 루프가 준 값이 아니라 Claude Code 세션 기록의 assistant 줄에 있는 `effort`, 곧 실제로 돈 값이다. 워커가 리뷰 effort 문장을 따르지 않았으면 여기서 드러난다. 값이 여럿이면 나온 순서대로 적는다(`medium, high`).
-  - 리뷰어는 서브에이전트의 설명(`agent-*.meta.json`의 `description`)에 `review`나 `리뷰`가 든 것이다. 하나도 없으면 `subagent_efforts`에 서브에이전트 전체를 레벨별로 센다(`{"high":2,"medium":1}`). 무인 수습 세션은 빼고 본다. 실제 워커 세션 폴더 60개에서 모두 갈라냈다.
-  - 세션 기록에 effort가 없으면 루프가 준 값을 쓰되, 실제로 돈 값과 구별되게 `(requested)`를 붙인다. 그것도 없으면 칸이 없고 리포트에 `not recorded`로 나온다. Codex는 세션 기록을 읽지 않는다.
+  - 리뷰어는 서브에이전트의 설명(`agent-*.meta.json`의 `description`)에 `review`나 `리뷰`가 축 이름(`Standards`·`Spec`·`표준`·`스펙`)과 함께 든 것이다. 이슈는 `review`·`리뷰`만 보자고 했는데, 그러면 리뷰 뒤의 화면 재확인(`Re-check screens after review fixes`)까지 리뷰어로 세어 지시를 지킨 워커가 어긴 것처럼 남는다. 실측(컴퓨터 한 대, 워커 폴더 417개의 서브에이전트 1,238개): 리뷰어는 모두 축 이름을 달았고, `review`·`리뷰`만 단 것은 모두 재확인이었다.
+  - 리뷰어가 하나도 없으면 `subagent_efforts`에 서브에이전트 전체를 레벨별로 센다(`{"high":2,"medium":1}`). 무인 수습 세션은 빼고 본다.
+  - 세션 기록에 effort가 하나도 없으면 루프가 준 값을 쓰되, 실제로 돈 값과 구별되게 `(requested)`를 붙인다. 그것도 없으면 칸이 없고 리포트에 `not recorded`로 나온다. 워커의 값은 읽혔는데 서브에이전트가 없으면 리뷰가 돌지 않은 것이라(리뷰 전에 멈춤 등) 준 값으로 메우지 않는다. Codex는 세션 기록을 읽지 않는다.
   - 스펙 리포트는 모델 아래에 적는다: `effort medium` / `review high`.
-- 스모크: 기동 명령과 프롬프트에 붙는 것·우선순위·거절·값 없는 플래그, `--dry-run`의 시작 줄과 note(`bash`와 macOS `/bin/bash` 3.2), 가짜 세션 기록으로 기록의 effort(실제 표기의 리뷰어, 수습 세션·앞선 시도 제외, 도중에 바뀐 값, 따르지 않은 워커, 리뷰어를 못 가른 경우, 필드가 없는 세션, Codex), 리포트의 모델 칸.
+- 스모크: 기동 명령과 프롬프트에 붙는 것·우선순위·거절·값 없는 플래그, `--dry-run`의 시작 줄과 note(`bash`와 macOS `/bin/bash` 3.2), 가짜 세션 기록으로 기록의 effort(실제 표기의 리뷰어와 리뷰 뒤 재확인, 수습 세션·앞선 시도 제외, 돌지 않은 리뷰, 도중에 바뀐 값, 따르지 않은 워커, 리뷰어를 못 가른 경우, 필드가 없는 세션, Codex), 리포트의 모델 칸.
 - 문서: `--help`, README, `docs/loop*.md`, 가이드 6장·7장 9단계·12장 FAQ·부록 D·개정 이력, PDF, `docs/install*.md`의 버전 고정 예시.
 - 이미 설치된 저장소: 키트를 올리면 기록과 리포트에 effort가 남는다. 워커의 effort는 바뀌지 않는다. 고르려면 `loop.env`에 `AGENT_EFFORT="${AGENT_EFFORT:-medium}"`, `REVIEW_EFFORT="${REVIEW_EFFORT:-high}"` 꼴로 적는다. 기동 명령에 `--effort`를 직접 넣어 둔 저장소는 그대로 돈다.
 

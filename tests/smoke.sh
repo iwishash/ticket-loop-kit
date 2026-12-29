@@ -934,6 +934,7 @@ out="$(AGENT_EFFORT=low effort claude tmux --effort medium)"; [[ "$out" == "$bas
 out="$(effort claude tmux --model opus --effort 'odd value')"; [[ "$out" == "$base --model opus --effort odd\\ value" ]] || fail "#85: 모델과 함께 준 effort 를 그대로 넘기지 않음: $out"
 for be in tmux orca; do out="$(effort claude "$be")"; [[ "$out" == "$base" ]] || fail "#85: effort 를 안 줬는데 기동 명령이 바뀜($be): $out"; done
 rc=0; out="$(effort claude orca --effort medium)" || rc=$?; [[ $rc -eq 2 && "$out" == *"not supported on the Orca backend"*"'--effort medium'"* ]] || fail "#85: Orca 의 --effort 거절(rc=$rc): $out"
+rc=0; out="$(effort codex orca --effort medium)" || rc=$?; [[ $rc -eq 2 && "$out" == *"not supported on the Orca backend"* && "$out" != *"'--effort medium'"* ]] || fail "#85: 인자를 모르는 codex 에 Orca 의 --effort 인자를 안내함(rc=$rc): $out"
 rc=0; out="$(effort codex tmux --effort medium)" || rc=$?; [[ $rc -eq 2 && "$out" == *"AGENT=codex has no effort argument preset"*"AGENT_EFFORT_FLAG"* ]] || fail "#85: 인자 프리셋이 없는 codex 의 --effort 거절(rc=$rc): $out"
 out="$(AGENT_EFFORT_FLAG=--think effort codex tmux --effort medium)"; [[ "$out" == "codex --dangerously-bypass-approvals-and-sandbox --think medium" ]] || fail "#85: AGENT_EFFORT_FLAG 가 안 쓰임: $out"
 for bad in "--effort" "--effort --dry-run" "--effort ''"; do
@@ -4265,16 +4266,17 @@ grep -qF "map(select(.spec == \$spec))' | report_tokens)\"" "$KIT/files/scripts/
   || fail "리포트가 report_tokens 를 거치지 않거나, 워커·수습 작업 폴더를 CUR_AGENT_PATHS 에 넣지 않음"
 echo "ok  티켓 토큰(세션 기록 합·중복·시간 창·수습 세션·기록·리포트 메우기)"
 
-# effort(#85): 기록에는 루프가 준 값이 아니라 세션 기록의 effort 필드(실제로 돈 값)를 남긴다. 워커는 메인 세션, 리뷰어는 설명에 review·리뷰 가 든
-# 서브에이전트다(설명은 워커가 지어 쓰는 글 — 아래 표기는 실제 기록에서 온 것). 수습 세션·앞선 시도·다른 티켓은 보지 않는다
+# effort(#85): 기록에는 루프가 준 값이 아니라 세션 기록의 effort 필드(실제로 돈 값)를 남긴다. 워커는 메인 세션, 리뷰어는 설명에 review·리뷰 와
+# 축 이름(Standards·Spec·표준·스펙)이 함께 든 서브에이전트다(설명은 워커가 지어 쓰는 글 — 아래 표기는 실제 기록에서 온 것). 수습 세션·앞선 시도·다른 티켓은 보지 않는다
 EF="$W/eff"; ED="$EF/projects/$(enc "$WTD/issue-7")"
 e() { printf '{"type":"assistant","timestamp":"%s","effort":"%s","message":{"id":"m","model":"claude-opus-5-6"}}\n' "$1" "$2"; }
 agent_log() { mkdir -p "$ED/s1/subagents"; printf '{"agentType":"general-purpose","description":"%s"}' "$2" > "$ED/s1/subagents/agent-$1.meta.json"; e "2026-12-29T10:2$1:00.000Z" "$3" > "$ED/s1/subagents/agent-$1.jsonl"; }
 main_log() { rm -rf "$EF"; mkdir -p "$ED"; { e 2026-12-29T09:00:00.000Z max; echo 'not json {'; echo '{"type":"user","timestamp":"2026-12-29T10:00:00.500Z","effort":"max","message":{}}'; local v; for v in "$@"; do e 2026-12-29T10:00:01.000Z "$v"; done; } > "$ED/s1.jsonl"; }
 eff_rec() { rec_case "" "CLAUDE_CONFIG_DIR='$EF'; WORKTREE_DIR='$WTD'; BRANCH_PREFIX=issue-; CUR_STARTED_ISO=2026-12-29T09:30:00Z; ${1:-}" | jq -c '[.effort, .review_effort, .subagent_efforts]'; }
 given='AGENT_EFFORT=medium; REVIEW_EFFORT=high'
-for d in 'Standards review of #7|Spec review of issue-7' 'Standards 축 리뷰|스펙 리뷰 #7'; do
-  main_log medium medium; agent_log 1 "${d%%|*}" high; agent_log 2 "${d#*|}" high; agent_log 3 '화면 확인 #7' medium
+# 리뷰 뒤의 화면 재확인도 이름에 review·리뷰 를 달지만 리뷰어가 아니다 — 세면 지시를 지킨 워커가 어긴 것처럼 보인다
+for d in 'Standards review of #7|Spec review of dup:check|Re-check screens after review fixes' 'Standards 축 리뷰|스펙 리뷰 #7|화면 재확인 (#7 리뷰 반영)' '표준 리뷰 #7|Spec 축 리뷰|화면 확인 #7'; do
+  main_log medium medium; IFS='|' read -r d1 d2 d3 <<<"$d"; agent_log 1 "$d1" high; agent_log 2 "$d2" high; agent_log 3 "$d3" medium
   [[ "$(eff_rec "$given")" == '["medium","high",null]' ]] || fail "#85: 기록의 effort($d): $(eff_rec "$given")"
 done
 mkdir -p "$EF/projects/$(enc "$WTD/loop-triage-7-120000")" "$EF/projects/$(enc "$WTD/issue-70")"
@@ -4287,6 +4289,8 @@ main_log medium high medium; [[ "$(eff_rec)" == '["medium, high",null,null]' ]] 
 # 리뷰어로 볼 서브에이전트가 없으면 서브에이전트 전체를 레벨별로 센다
 main_log medium; agent_log 1 'Check standards' high; agent_log 2 'Check spec' high; agent_log 3 '화면 확인 #7' medium
 [[ "$(eff_rec "$given")" == '["medium",null,{"high":2,"medium":1}]' ]] || fail "#85: 리뷰어를 가르지 못한 기록: $(eff_rec "$given")"
+# 워커의 effort 는 읽혔는데 서브에이전트가 없으면 리뷰는 돌지 않은 것이다(리뷰 전에 멈춤 등) — 준 값으로 메우지 않는다
+main_log medium; [[ "$(eff_rec "$given")" == '["medium",null,null]' ]] || fail "#85: 돌지 않은 리뷰의 effort 를 준 값으로 메움: $(eff_rec "$given")"
 # 세션 기록에 effort 가 없으면 루프가 준 값 — 돈 값과 구별되게 (requested)를 붙인다. 준 값도 없으면 칸이 없다. Codex 는 세션 기록을 읽지 않는다
 rm -rf "$EF"; mkdir -p "$ED"; u 2026-12-29T10:00:01.000Z m1 1 1 1 1 > "$ED/s1.jsonl"
 [[ "$(eff_rec "$given")" == '["medium (requested)","high (requested)",null]' && "$(eff_rec)" == '[null,null,null]' ]] || fail "#85: effort 가 없는 세션의 기록: $(eff_rec "$given") $(eff_rec)"
