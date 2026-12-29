@@ -923,6 +923,31 @@ for bad in "--model" "--model --dry-run" "--model ''"; do
   out="$(eval "model claude tmux $bad")" && fail "값 없는 $bad 를 받음: $out"; [[ "$out" == *"--model needs a model name"* ]] || fail "$bad 안내가 다름: $out"
 done
 echo "ok  워커 모델 — --model·AGENT_MODEL, Orca·인자 프리셋 없는 AGENT 거절, 값 없는 --model"
+# 워커 커넥터(#86): AGENT=claude 면 그 컴퓨터의 claude.ai 커넥터를 끄는 환경변수가 다 정해진 기동 명령(loop.env 로 덮어쓴 것·모델 인자까지) 앞에 붙는다.
+# 셸이 받을 기동 줄을 가짜 에이전트로 실제로 돌려, 에이전트가 받은 환경변수·인자·프롬프트를 본다
+{ cat "$A/model.sh"; sed -n '/^# ----- 워커 커넥터 -----/,/^# ----- 워커 커넥터 끝 -----/p; /^agent_launch_cmd() {/p' "$KIT/files/scripts/ticket-loop.sh"; } > "$A/connectors.sh"
+mkdir -p "$A/bin"; printf '%s' '프롬프트 "따옴표" `백틱`' > "$A/prompt.txt"
+for b in claude codex my-agent; do printf '#!/bin/bash\nprintf "%%s|" "$(basename "$0")" "${ENABLE_CLAUDEAI_MCP_SERVERS-unset}" "$@"\n' > "$A/bin/$b"; chmod +x "$A/bin/$b"; done
+launched() { local agent="$1" connectors="$2"; shift 2   # $1 AGENT, $2 AGENT_CONNECTORS, 나머지는 루프의 인자 → 에이전트가 받은 것
+  env -u ENABLE_CLAUDEAI_MCP_SERVERS PATH="$A/bin:$PATH" AGENT="$agent" BACKEND="${BE:-tmux}" AGENT_CONNECTORS="$connectors" bash -c 'set -euo pipefail; AGENT_MODEL="${AGENT_MODEL:-}"; TICKETS=(); f="$1" p="$2"; shift 2; source "$f"; sh -c "$(agent_launch_cmd "$p")"' _ "$A/connectors.sh" "$A/prompt.txt" "$@" 2>&1; }
+P="$(cat "$A/prompt.txt")"
+out="$(launched claude 0)"; [[ "$out" == "claude|false|--dangerously-skip-permissions|$P|" ]] || fail "#86: claude 워커가 커넥터를 끈 채 뜨지 않음: $out"
+out="$(launched claude 0 --model opus)"; [[ "$out" == "claude|false|--dangerously-skip-permissions|--model|opus|$P|" ]] || fail "#86: 모델 인자와 함께 커넥터를 끄지 않음: $out"
+out="$(AGENT_RESTART_CMD='FOO=1 my-agent --x' launched claude 0)" && [[ "$out" == "my-agent|false|--x|$P|" ]] || fail "#86: 덮어쓴 기동 명령에서 커넥터를 끄지 않음: $out"
+out="$(BE=orca launched claude 0)"; [[ "$out" == "claude|false|"* ]] || fail "#86: Orca 에서 다시 띄우는 명령이 커넥터를 끄지 않음: $out"
+out="$(launched claude 1)"; [[ "$out" == "claude|unset|--dangerously-skip-permissions|$P|" ]] || fail "#86: AGENT_CONNECTORS=1 인데 기동 명령이 바뀜: $out"
+for c in 0 1; do
+  out="$(launched codex "$c")"; [[ "$out" == "codex|unset|--dangerously-bypass-approvals-and-sandbox|$P|" ]] || fail "#86: codex 기동 명령이 바뀜(AGENT_CONNECTORS=$c): $out"
+done
+out="$(AGENT_RESTART_CMD=my-agent launched bogus 0)"; [[ "$out" == "my-agent|unset|$P|" ]] || fail "#86: claude 가 아닌 AGENT 의 기동 명령이 바뀜: $out"
+for ag in claude codex; do for v in 2 yes false; do
+  rc=0; out="$(cd "$T" && AGENT="$ag" AGENT_CONNECTORS="$v" bash scripts/ticket-loop.sh --dry-run 2>&1)" || rc=$?
+  [[ $rc -eq 2 && "$out" == "AGENT_CONNECTORS must be 0 or 1 (got '$v')" ]] || fail "#86: AGENT=$ag AGENT_CONNECTORS=$v 인데 시작함(rc=$rc): $out"
+done; done
+grep -q '^#   AGENT_CONNECTORS ' "$KIT/files/scripts/ticket-loop.sh" || fail "루프 스크립트 머리의 환경변수 목록에 AGENT_CONNECTORS 가 없음"
+for f in docs/loop.md docs/loop.ko.md; do grep -qF 'AGENT_CONNECTORS="${AGENT_CONNECTORS:-1}"' "$KIT/$f" && grep -q 'connectors: left on at first launch' "$KIT/$f" || fail "$f 에 AGENT_CONNECTORS 로 커넥터를 켜는 법이나 Orca 의 첫 기동이 없음"; done
+grep -q '<tr><td><code>AGENT_CONNECTORS</code>' <(sed '/<h3>D\./,$d' "$KIT/docs/guide.html") || fail "docs/guide.html 의 변수 표에 AGENT_CONNECTORS 가 없음"
+echo "ok  워커 커넥터 — 기동 명령(#86)"
 sed -n '/^worker_prompt() {/,/^}/p' "$KIT/files/scripts/ticket-loop.sh" > "$A/prompt.sh"
 wp() { ROOT="$A" WORKER_RULES_FILE="rules.md" SKILL_PREFIX="$1" bash -c 'set -euo pipefail; source "$0"; worker_prompt 12' "$A/prompt.sh"; }
 out="$(wp '$')"; [[ "$out" == '$implement 12 — '* ]] || fail "codex 워커 프롬프트가 \$implement 로 시작하지 않음: $out"
@@ -1779,6 +1804,35 @@ done
 out="$(cd "$T" && HOME="$DS/home" PATH="$DS/bin:$PATH" BACKEND=tmux AGENT=codex POST_MERGE_CMD=c bash scripts/ticket-loop.sh --dry-run --skip-post-merge 2>&1)" || fail "--skip-post-merge --dry-run 실패: $out"
 sed 's/^\[[^]]*\] //' <<<"$out" | grep -qxF 'post-merge check: off' || fail "검증을 끈 실행의 시작 줄: $out"
 echo "ok  시작 줄의 검증 주기 — --dry-run(${shells[*]})"
+# 시작 줄의 커넥터(#86) — claude 워커면 한 줄. Orca 는 첫 기동을 Orca 가 하므로 끄지 못한다고 알린다. claude 가 아니면 줄이 없다
+cat > "$DS/bin/orca" <<'ORCA'
+#!/bin/bash
+case "$1 $2" in "repo list") echo '{"result":{"repos":[{"id":"r1","gitRemoteIdentity":{"canonicalKey":"github.com/o/r"}}]}}' ;; esac
+ORCA
+cp "$DS/bin/tmux" "$DS/bin/cmux"; chmod +x "$DS/bin/orca"
+connector_line() {  # $1 셸, 나머지는 환경변수 → 시작 줄의 connectors 줄(없으면 빈 값)
+  local shell="$1" rc=0 out; shift
+  out="$(cd "$T" && env -u AGENT_CONNECTORS -u CLAUDE_CONFIG_DIR HOME="$DS/home" PATH="$DS/bin:$PATH" ORCA_CLI=orca CMUX_CLI=cmux "$@" "$shell" scripts/ticket-loop.sh --dry-run 2>&1)" || rc=$?
+  [[ $rc -eq 0 ]] && grep -q 'No tickets to process\.' <<<"$out" || { echo "dry-run 실패(rc=$rc): $out"; return 0; }
+  sed 's/^\[[^]]*\] //' <<<"$out" | grep '^connectors:' || true
+}
+off='connectors: off (ENABLE_CLAUDEAI_MCP_SERVERS=false on the agent command)'; on='connectors: left on (AGENT_CONNECTORS=1)'
+for shell in "${shells[@]}"; do
+  for be in tmux cmux; do
+    out="$(connector_line "$shell" BACKEND="$be" AGENT=claude)"; [[ "$out" == "$off" ]] || fail "#86: $be 의 커넥터 시작 줄($shell): $out"
+  done
+  out="$(connector_line "$shell" BACKEND=orca AGENT=claude)"; [[ "$out" == 'connectors: left on at first launch — Orca starts the agent itself' ]] || fail "#86: Orca 의 커넥터 시작 줄($shell): $out"
+  for be in tmux cmux orca; do
+    out="$(connector_line "$shell" BACKEND="$be" AGENT=claude AGENT_CONNECTORS=1)"; [[ "$out" == "$on" ]] || fail "#86: $be AGENT_CONNECTORS=1 의 시작 줄($shell): $out"
+  done
+  out="$(connector_line "$shell" BACKEND=tmux AGENT=codex)"; [[ -z "$out" ]] || fail "#86: codex 인데 커넥터 시작 줄이 있음($shell): $out"
+done
+# 저장소 loop.env 에 적은 값이 듣고, 실행할 때 준 환경변수가 그것을 이긴다
+printf '%s\n' 'AGENT_CONNECTORS="${AGENT_CONNECTORS:-1}"' > "$T/.ticket-loop/loop.env"
+out="$(connector_line bash BACKEND=tmux AGENT=claude)"; [[ "$out" == "$on" ]] || fail "#86: loop.env 의 AGENT_CONNECTORS 를 읽지 않음: $out"
+out="$(connector_line bash BACKEND=tmux AGENT=claude AGENT_CONNECTORS=0)"; [[ "$out" == "$off" ]] || fail "#86: 환경변수가 loop.env 의 AGENT_CONNECTORS 를 이기지 않음: $out"
+rm -f "$T/.ticket-loop/loop.env"
+echo "ok  시작 줄의 커넥터 — --dry-run(#86, ${shells[*]})"
 # #72: 시작할 때 비어 있어야 하는 포트(LOOP_PORTS, 검증이 켜졌으면 POST_MERGE_PORT)가 차 있으면 첫 워커 전에 종료 코드 2로 거부한다 — 스크립트째로
 # 돌린다(가짜 gh·tmux·lsof·osascript·curl, 진짜 git). 거부는 멈춤 기록·알림·Slack 을 남기지 않고, --dry-run·--allow-port-in-use 는 note 한 줄로 진행한다.
 # 대상이 없으면 거부하지 않는다. LOOP_PORTS 값이 포트가 아니면 시작 전에 거부한다. /bin/bash 가 3.x 면 그 bash 로도 돌린다
