@@ -8,7 +8,7 @@
   - `AGENT=claude`이고 `0`이면 기동 명령 앞에 `env ENABLE_CLAUDEAI_MCP_SERVERS=false`를 붙인다. 프리셋 기본값이 아니라 다 정해진 `AGENT_RESTART_CMD`에 붙이므로 `loop.env`에서 기동 명령을 덮어쓴 저장소도 받고, `--model`과 함께 쓴다. 워커, 다시 띄우기, 무인 수습 세션이 모두 같다.
   - `1`이면 그 컴퓨터의 커넥터를 그대로 둔다. `0`·`1`이 아니면 시작하지 않는다(종료 코드 2). `AGENT`가 claude가 아니면 아무것도 붙이지 않는다.
   - 빠지는 것은 claude.ai 커넥터뿐이다. 플러그인과 저장소의 `.mcp.json`에 있는 MCP 서버, 사용자 설정·`CLAUDE.md`·플러그인은 그대로다.
-  - `env`는 실행 파일만 부른다. `AGENT_RESTART_CMD`를 셸 함수·alias나 여러 명령을 이은 줄로 덮어쓴 저장소는 `1`로 둔다. cmux의 claude shim은 PATH에도 있어 `env`를 거쳐도 훅이 붙는다(cmux 0.65.2 실측).
+  - `env`는 `PATH`의 실행 파일만 부른다. `claude`가 셸 함수·alias로만 잡히는 컴퓨터(그대로 두면 `agent did not start`로 멈춘다)와 `AGENT_RESTART_CMD`를 `cd … && claude`·`exec claude` 꼴로 덮어쓴 저장소는 `1`로 둔다. 덮어쓴 명령 앞의 환경변수 값에는 `~` 대신 `$HOME`을 쓴다(zsh는 `env` 뒤의 `~`를 풀지 않는다). cmux의 claude shim은 PATH에도 있어 `env`를 거쳐도 훅이 붙는다(cmux 0.65.2 실측).
 - **시작 줄 하나(`--dry-run` 포함).** `connectors: off (ENABLE_CLAUDEAI_MCP_SERVERS=false on the agent command)` 또는 `connectors: left on (AGENT_CONNECTORS=1)`. claude가 아닌 `AGENT`면 찍지 않는다.
 - **Orca는 첫 기동에 닿지 않는다.** Orca가 에이전트를 직접 띄우기 때문이다(#50과 같은 제약). 시작 줄이 `connectors: left on at first launch — Orca starts the agent itself`로 알리고, 루프가 다시 띄울 때만 꺼진다.
 - 스모크: 기동 줄을 가짜 에이전트로 실제로 돌려 받은 환경변수·인자·프롬프트를 본다(기본, 모델 인자, 덮어쓴 명령, Orca의 다시 띄우기, `AGENT_CONNECTORS=1`, codex, 그 외 `AGENT`). `--dry-run`의 시작 줄(백엔드 셋, 켬, codex, `loop.env`와 환경변수의 우선순위, `bash`와 macOS `/bin/bash` 3.2), 잘못된 값의 종료 코드 2.

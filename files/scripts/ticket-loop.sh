@@ -77,9 +77,11 @@ set -euo pipefail
 #   AGENT_MODEL_FLAG    모델을 고르는 기동 명령 인자 (claude·codex: --model). 다른 AGENT면 직접 적는다 — 비어 있는데 모델을 주면 시작 때 멈춘다
 #   AGENT_CONNECTORS    0이면 claude 워커에서 그 컴퓨터의 claude.ai 커넥터(계정에 연결한 메일·메신저·문서·DB 등의 MCP 서버)를 끈다(기본 0). 다 정해진
 #                       AGENT_RESTART_CMD 앞에 "env ENABLE_CLAUDEAI_MCP_SERVERS=false"를 붙인다 — 워커, 다시 띄우기, 무인 수습 세션이 모두 같다.
-#                       플러그인·저장소의 .mcp.json·사용자 설정은 그대로다. env는 실행 파일만 부르므로 AGENT_RESTART_CMD를 셸 함수·alias나 여러
-#                       명령을 이은 줄로 덮어썼으면 1로 둔다. 커넥터를 쓰는 저장소는 loop.env에 AGENT_CONNECTORS="${AGENT_CONNECTORS:-1}". Orca는 첫
-#                       기동을 직접 하므로 다시 띄울 때만 꺼진다. AGENT가 claude가 아니면 아무것도 붙이지 않는다. 0·1이 아니면 시작하지 않는다(종료 코드 2)
+#                       플러그인·저장소의 .mcp.json·사용자 설정은 그대로다. 커넥터를 쓰는 저장소는 loop.env에 AGENT_CONNECTORS="${AGENT_CONNECTORS:-1}".
+#                       env는 PATH의 실행 파일만 부른다 — claude가 셸 함수·alias로만 잡히는 컴퓨터와 AGENT_RESTART_CMD를 "cd … && claude"·"exec claude"
+#                       꼴로 덮어쓴 저장소도 1로 둔다. 덮어쓴 명령 앞의 환경변수 값에는 ~ 대신 $HOME을 쓴다(zsh는 env 뒤의 ~를 풀지 않는다).
+#                       Orca는 첫 기동을 직접 하므로 다시 띄울 때만 꺼진다. AGENT가 claude가 아니면 아무것도 붙이지 않는다. 0·1이 아니면
+#                       시작하지 않는다(종료 코드 2)
 #   AGENT_BANNER_REGEX  에이전트가 떴는지 확인할 화면 문구(ERE) (claude: Claude Code 배너·모델명, codex: "OpenAI Codex"·gpt- 모델명)
 #   SKILL_PREFIX        워커 프롬프트에서 스킬을 부르는 접두사 (claude: / → /implement N, codex: $ → $implement N)
 #   TICKET_TIMEOUT_SEC  티켓 한 건 제한 시간 (기본 14400 = 4시간)
