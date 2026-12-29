@@ -76,10 +76,8 @@ set -euo pipefail
 #                       인자는 Orca 설정(에이전트 기본 인자)에서만 받으므로 시작 때 멈춘다(이슈 #50)
 #   AGENT_MODEL_FLAG    모델을 고르는 기동 명령 인자 (claude·codex: --model). 다른 AGENT면 직접 적는다 — 비어 있는데 모델을 주면 시작 때 멈춘다
 #   AGENT_CONNECTORS    0이면 claude 워커에서 그 컴퓨터의 claude.ai 커넥터(계정에 연결한 메일·메신저·문서·DB 등의 MCP 서버)를 끈다(기본 0). 다 정해진
-#                       AGENT_RESTART_CMD 앞에 "env ENABLE_CLAUDEAI_MCP_SERVERS=false"를 붙인다 — 워커, 다시 띄우기, 무인 수습 세션이 모두 같다.
+#                       AGENT_RESTART_CMD 앞에 "export ENABLE_CLAUDEAI_MCP_SERVERS=false;"를 붙인다 — 워커, 다시 띄우기, 무인 수습 세션이 모두 같다.
 #                       플러그인·저장소의 .mcp.json·사용자 설정은 그대로다. 커넥터를 쓰는 저장소는 loop.env에 AGENT_CONNECTORS="${AGENT_CONNECTORS:-1}".
-#                       env는 PATH의 실행 파일만 부른다 — claude가 셸 함수·alias로만 잡히는 컴퓨터와 AGENT_RESTART_CMD를 "cd … && claude"·"exec claude"
-#                       꼴로 덮어쓴 저장소도 1로 둔다. 덮어쓴 명령 앞의 환경변수 값에는 ~ 대신 $HOME을 쓴다(zsh는 env 뒤의 ~를 풀지 않는다).
 #                       Orca는 첫 기동을 직접 하므로 다시 띄울 때만 꺼진다. AGENT가 claude가 아니면 아무것도 붙이지 않는다. 0·1이 아니면
 #                       시작하지 않는다(종료 코드 2)
 #   AGENT_BANNER_REGEX  에이전트가 떴는지 확인할 화면 문구(ERE) (claude: Claude Code 배너·모델명, codex: "OpenAI Codex"·gpt- 모델명)
@@ -442,10 +440,12 @@ fi
 # ----- 워커 커넥터 -----
 # claude.ai 계정에 연결한 커넥터(메일·메신저·문서·DB 따위)는 그 컴퓨터에서 뜨는 Claude Code마다 실린다. 워커는 쓰지 않는데 요청마다 도구
 # 목록을 싣고, 권한 확인 없이 도는 워커에게 그 도구가 보인다(#86 — 2026-12-29 실측, Claude Code 2.1.358: 커넥터 12개가 요청마다 1.47만 토큰).
-# 프리셋 기본값에 넣지 않고 다 정해진 기동 명령 앞에 붙인다 — loop.env에서 AGENT_RESTART_CMD를 덮어쓴 저장소도 받게. cmux의 claude shim은
-# PATH에도 있어 env를 거쳐도 훅이 붙는다(cmux 0.65.2 실측). Orca의 첫 기동은 Orca가 직접 하므로 여기에 닿지 않는다(시작 줄이 알린다)
+# 프리셋 기본값에 넣지 않고 다 정해진 기동 명령 앞에 붙인다 — loop.env에서 AGENT_RESTART_CMD를 덮어쓴 저장소도 받게. `env VAR=값 명령`이 아니라
+# export인 것은 기동 줄을 워커 터미널의 셸이 읽기 때문이다: env는 claude가 alias·셸 함수뿐이면 부르지 못하고, `cd … && claude`에서는 cd에만 걸리고,
+# `exec claude`는 실패하고, zsh에서 뒤따르는 `VAR=~/…`의 ~를 풀지 않는다(넷 다 실측). 변수는 그 터미널의 셸에 남는다 — 워커 전용 터미널이다.
+# Orca의 첫 기동은 Orca가 직접 하므로 여기에 닿지 않는다(시작 줄이 알린다)
 if [[ "$AGENT" == claude && "$AGENT_CONNECTORS" == 0 ]]; then
-  AGENT_RESTART_CMD="env ENABLE_CLAUDEAI_MCP_SERVERS=false $AGENT_RESTART_CMD"
+  AGENT_RESTART_CMD="export ENABLE_CLAUDEAI_MCP_SERVERS=false; $AGENT_RESTART_CMD"
 fi
 # ----- 워커 커넥터 끝 -----
 [[ -n "$POST_MERGE_CMD" ]] || POST_MERGE=0

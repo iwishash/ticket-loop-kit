@@ -928,13 +928,29 @@ echo "ok  워커 모델 — --model·AGENT_MODEL, Orca·인자 프리셋 없는 
 { cat "$A/model.sh"; sed -n '/^# ----- 워커 커넥터 -----/,/^# ----- 워커 커넥터 끝 -----/p; /^agent_launch_cmd() {/p' "$KIT/files/scripts/ticket-loop.sh"; } > "$A/connectors.sh"
 mkdir -p "$A/bin"; printf '%s' '프롬프트 "따옴표" `백틱`' > "$A/prompt.txt"
 for b in claude codex my-agent; do printf '#!/bin/bash\nprintf "%%s|" "$(basename "$0")" "${ENABLE_CLAUDEAI_MCP_SERVERS-unset}" "$@"\n' > "$A/bin/$b"; chmod +x "$A/bin/$b"; done
-launched() { local agent="$1" connectors="$2"; shift 2   # $1 AGENT, $2 AGENT_CONNECTORS, 나머지는 루프의 인자 → 에이전트가 받은 것
-  env -u ENABLE_CLAUDEAI_MCP_SERVERS PATH="$A/bin:$PATH" AGENT="$agent" BACKEND="${BE:-tmux}" AGENT_CONNECTORS="$connectors" bash -c 'set -euo pipefail; AGENT_MODEL="${AGENT_MODEL:-}"; TICKETS=(); f="$1" p="$2"; shift 2; source "$f"; sh -c "$(agent_launch_cmd "$p")"' _ "$A/connectors.sh" "$A/prompt.txt" "$@" 2>&1; }
+launch_line() { local agent="$1" connectors="$2"; shift 2   # $1 AGENT, $2 AGENT_CONNECTORS, 나머지는 루프의 인자 → 워커 터미널의 셸에 들어갈 줄
+  AGENT="$agent" BACKEND="${BE:-tmux}" AGENT_CONNECTORS="$connectors" bash -c 'set -euo pipefail; AGENT_MODEL="${AGENT_MODEL:-}"; TICKETS=(); f="$1" p="$2"; shift 2; source "$f"; agent_launch_cmd "$p"' _ "$A/connectors.sh" "$A/prompt.txt" "$@"; }
+launched() { env -u ENABLE_CLAUDEAI_MCP_SERVERS PATH="$A/bin:$PATH" sh -c "$(launch_line "$@")" 2>&1; }   # 그 줄로 뜬 에이전트가 받은 것
 P="$(cat "$A/prompt.txt")"
 out="$(launched claude 0)"; [[ "$out" == "claude|false|--dangerously-skip-permissions|$P|" ]] || fail "#86: claude 워커가 커넥터를 끈 채 뜨지 않음: $out"
 out="$(launched claude 0 --model opus)"; [[ "$out" == "claude|false|--dangerously-skip-permissions|--model|opus|$P|" ]] || fail "#86: 모델 인자와 함께 커넥터를 끄지 않음: $out"
 out="$(AGENT_RESTART_CMD='FOO=1 my-agent --x' launched claude 0)" && [[ "$out" == "my-agent|false|--x|$P|" ]] || fail "#86: 덮어쓴 기동 명령에서 커넥터를 끄지 않음: $out"
 out="$(BE=orca launched claude 0)"; [[ "$out" == "claude|false|"* ]] || fail "#86: Orca 에서 다시 띄우는 명령이 커넥터를 끄지 않음: $out"
+# 기동 줄은 워커 터미널의 셸이 읽는다 — claude 가 alias 뿐인 컴퓨터와, `cd … && claude`·`exec claude`·`VAR=~/… claude` 로 덮어쓴 저장소에서도 끈 채 뜬다.
+# `env …` 를 앞에 붙이면 넷 다 어긋났다(alias·exec 는 못 부르고, cd 에만 걸리고, zsh 는 env 뒤의 ~ 를 풀지 않는다). zsh 가 있으면 zsh 로도 본다
+mkdir -p "$A/term/bin" "$A/term/sub"
+printf '#!/bin/bash\nprintf "%%s|" "${ENABLE_CLAUDEAI_MCP_SERVERS-unset}" "${PWD##*/}" "${CLAUDE_CONFIG_DIR-}" "$1"\n' > "$A/term/bin/claude"; chmod +x "$A/term/bin/claude"
+in_term() {  # $1 셸, $2 그 셸의 PATH, $3 기동 줄 앞에 칠 줄, $4 AGENT_RESTART_CMD(비우면 프리셋) → 에이전트가 받은 커넥터 환경변수|디렉터리|설정 디렉터리|첫 인자
+  local flags=(-f); [[ "$1" != bash ]] || flags=(--norc -O expand_aliases)
+  printf '%s\n' "$3" "$(AGENT_RESTART_CMD="$4" launch_line claude 0)" > "$A/term/typed"
+  (cd "$A/term" && env -u ENABLE_CLAUDEAI_MCP_SERVERS -u CLAUDE_CONFIG_DIR HOME=/h PATH="$2" "$(command -v "$1")" "${flags[@]}" typed 2>&1) || true; }
+tshells=(bash); ! command -v zsh >/dev/null 2>&1 || tshells+=(zsh)
+for sh in "${tshells[@]}"; do
+  out="$(in_term "$sh" /usr/bin:/bin "alias claude='$A/term/bin/claude'" '')"; [[ "$out" == "false|term||--dangerously-skip-permissions|" ]] || fail "#86: claude 가 alias 뿐이면 커넥터를 끈 채 뜨지 않음($sh): $out"
+  out="$(in_term "$sh" "$A/term/bin:/usr/bin:/bin" '' 'cd sub && claude --x')"; [[ "$out" == "false|sub||--x|" ]] || fail "#86: 'cd … && claude' 로 덮어쓴 기동 명령($sh): $out"
+  out="$(in_term "$sh" "$A/term/bin:/usr/bin:/bin" '' 'exec claude --x')"; [[ "$out" == "false|term||--x|" ]] || fail "#86: 'exec claude' 로 덮어쓴 기동 명령($sh): $out"
+  out="$(in_term "$sh" "$A/term/bin:/usr/bin:/bin" '' 'CLAUDE_CONFIG_DIR=~/.x claude --x')"; [[ "$out" == "false|term|/h/.x|--x|" ]] || fail "#86: '~' 가 든 환경변수로 시작하는 기동 명령($sh): $out"
+done
 out="$(launched claude 1)"; [[ "$out" == "claude|unset|--dangerously-skip-permissions|$P|" ]] || fail "#86: AGENT_CONNECTORS=1 인데 기동 명령이 바뀜: $out"
 for c in 0 1; do
   out="$(launched codex "$c")"; [[ "$out" == "codex|unset|--dangerously-bypass-approvals-and-sandbox|$P|" ]] || fail "#86: codex 기동 명령이 바뀜(AGENT_CONNECTORS=$c): $out"
